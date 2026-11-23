@@ -144,7 +144,13 @@ func TestReadCommandReadsPathsWithSpaces(t *testing.T) {
 // directory with the space allows the read, and a rule allowing only another
 // directory denies it, even though the command carries the encoded word.
 func TestReadCommandChecksPermissionsOnTheDecodedPath(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "dir with space")
+	// Permission rules match the symlink-resolved path (on macOS the temp
+	// dir lives under /var, a symlink to /private/var), so resolve it first.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "dir with space")
 	file := writeSpacedPathTestFile(t, dir, "app.log")
 
 	allowed := newSpacedPathTestHandler(t,

@@ -18,7 +18,12 @@ import (
 func TestResolveReadTargetErrors(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	// Permission rules match the symlink-resolved path (on macOS the temp
+	// dir lives under /var, a symlink to /private/var), so resolve it first.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	file := filepath.Join(dir, "app.log")
 	if err := os.WriteFile(file, []byte("line\n"), 0o600); err != nil {
 		t.Fatal(err)
