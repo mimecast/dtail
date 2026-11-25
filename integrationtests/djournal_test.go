@@ -99,6 +99,7 @@ func testDJournalDTailFollow(t *testing.T, logger *TestLogger) {
 		}
 	}
 
+	journalPID := readMockPID(t, env.mock.PIDFile)
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal dtail: %v", err)
 	}
@@ -110,7 +111,10 @@ func testDJournalDTailFollow(t *testing.T, logger *TestLogger) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("dtail did not terminate after SIGTERM")
 	}
-	waitForFileContent(t, env.termFile, "term", 2*time.Second)
+	// Session teardown stops journalctl asynchronously; wait for the SIGTERM
+	// record and process exit rather than a short fixed sleep.
+	env.mock.WaitForTerm(t, 10*time.Second)
+	waitForProcessExit(t, journalPID, 10*time.Second)
 }
 
 func testDJournalDGrepRegex(t *testing.T, logger *TestLogger) {
@@ -183,6 +187,7 @@ type journalTestEnv struct {
 	configFile string
 	path       string
 	termFile   string
+	mock       *journaltest.Mock
 }
 
 func newJournalTestEnv(t *testing.T) journalTestEnv {
@@ -226,6 +231,7 @@ func newJournalTestEnv(t *testing.T) journalTestEnv {
 		configFile: configFile,
 		path:       mock.Path,
 		termFile:   mock.TermFile,
+		mock:       mock,
 	}
 }
 

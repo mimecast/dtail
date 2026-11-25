@@ -35,7 +35,7 @@ const (
 	// fails nor cancels the journalctl run. stdout entries follow
 	// MaxLineLength instead (see scanStdout).
 	maxStderrTokenSize    = 1024 * 1024
-	processTerminateGrace = 200 * time.Millisecond
+	processTerminateGrace = time.Second
 )
 
 var errStopReading = errors.New("stop journal reading")

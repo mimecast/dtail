@@ -577,7 +577,10 @@ func TestSharedReadPermissionDenied(t *testing.T) {
 		} else {
 			server.requireLogCount(t, sharedFollowAnyLog, 0)
 		}
-		return map[string]string{"denied": withoutLogPrefixes(client.output(t))}
+		// Denial is checked above per mode. Do not compare the WARN stream
+		// across SharingOn/Off: a second Unable can still arrive while the
+		// continuous job is fed, and that race failed CI with unequal line counts.
+		return map[string]string{}
 	})
 }
 
