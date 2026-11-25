@@ -180,35 +180,56 @@ func (s *stepWriter) String() string {
 // drain behind it, at a line's end: nothing more is written while paused,
 // text a wait of that pause holds is queued behind the rest, and the
 // resume writes all of it in order, before the write that waited.
+//
+// It runs in a synctest bubble, so that every "is it blocked yet" is known,
+// not guessed with sleeps: synctest.Wait returns once every goroutine
+// blocks for good (on a channel, the gate's condition variable, a timer).
+// The write that waited is started only after the second wait ended, and
+// not before the first resume as it once was. A write that already waits at
+// the gate when a wait of the pause begins is taken by that wait's hold, by
+// design (outputGate.setHold: "also the ones waiting already"), in an order
+// against the wait's own text that depends on which goroutine gets the
+// gate's lock first: with the write started early the test passed only
+// when the wait's text won that race, and failed (the write returned while
+// the output was paused) when the waiting write did. Started after the
+// wait, the write meets the closed gate with no hold, so it must wait for
+// the resume, and its place behind all held text is what is asserted.
 func TestHoldDrainStopsForANewPause(t *testing.T) {
-	out := newStepWriter()
-	client := newPauseTestClient(newPausingTestLogger())
-	pause := client.newInteractivePause()
-	pause.hold.piece = 8 // two of the lines below
-	serverless := client.runtime.outputGate.writer(out)
+	synctest.Test(t, func(t *testing.T) {
+		out := newStepWriter()
+		client := newPauseTestClient(newPausingTestLogger())
+		pause := client.newInteractivePause()
+		pause.hold.piece = 8 // two of the lines below
+		serverless := client.runtime.outputGate.writer(out)
 
-	pause.pauseTyping()
-	pause.holdOutput(func() { _, _ = io.WriteString(serverless, "l0\nl1\nl2\nl3\nl4\nl5\n") })
-	waiting := startWrite(func() { _, _ = io.WriteString(serverless, "waited\n") })
-	pause.resume()
-	<-out.entered // the drain writes the first piece
-	paused := startWrite(func() { pause.pauseTyping() })
-	requireBlocked(t, paused) // it waits for that piece
-	out.steps <- struct{}{}
-	requireDone(t, paused)
-	close(out.steps) // every further write passes
-	time.Sleep(100 * time.Millisecond)
-	if got := out.String(); got != "l0\nl1\n" {
-		t.Fatalf("output while paused again = %q, want only the piece that was being written", got)
-	}
-	pause.holdOutput(func() { _, _ = io.WriteString(serverless, "l6\n") })
-	requireBlocked(t, waiting)
+		pause.pauseTyping()
+		pause.holdOutput(func() { _, _ = io.WriteString(serverless, "l0\nl1\nl2\nl3\nl4\nl5\n") })
+		pause.resume()
+		<-out.entered // the drain writes the first piece, and blocks in it
+		paused := startWrite(func() { pause.pauseTyping() })
+		synctest.Wait()
+		requireBlocked(t, paused) // it waits for that piece
+		out.steps <- struct{}{}
+		requireDone(t, paused)
+		close(out.steps) // every further write passes
+		synctest.Wait()  // the drain has stopped behind the piece, at the pause
+		if got := out.String(); got != "l0\nl1\n" {
+			t.Fatalf("output while paused again = %q, want only the piece that was being written", got)
+		}
+		pause.holdOutput(func() { _, _ = io.WriteString(serverless, "l6\n") })
+		waiting := startWrite(func() { _, _ = io.WriteString(serverless, "waited\n") })
+		synctest.Wait() // the write waits at the closed gate
+		requireBlocked(t, waiting)
+		if got := out.String(); got != "l0\nl1\n" {
+			t.Fatalf("output while paused again = %q, want nothing written beyond the first piece", got)
+		}
 
-	pause.end()
-	requireDone(t, waiting)
-	if got, want := out.String(), "l0\nl1\nl2\nl3\nl4\nl5\nl6\nwaited\n"; got != want {
-		t.Fatalf("output = %q, want %q", got, want)
-	}
+		pause.end()
+		requireDone(t, waiting)
+		if got, want := out.String(), "l0\nl1\nl2\nl3\nl4\nl5\nl6\nwaited\n"; got != want {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+	})
 }
 
 // TestNextPiece: a piece ends at the last line break within the limit, a
