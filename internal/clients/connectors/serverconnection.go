@@ -82,16 +82,33 @@ type ServerConnection struct {
 	logger           logging.Logger
 	// dialFn is an optional seam for connection lifecycle tests.
 	dialFn serverDialFunc
+	// dialGate, when set, replaces the Start throttleCh for Acquire/Release
+	// (adaptive concurrency). Nil keeps the historical channel throttle.
+	dialGate DialGate
+	// connectRetry, when set, retries transient dial/handshake failures.
+	connectRetry ConnectRetry
 	// throttleReleased ensures the throttle slot is returned to throttleCh
 	// exactly once, even if both the early-release path in handle() and the
 	// deferred cleanup in Start() execute concurrently or the same goroutine
 	// hits both paths.  sync.Once is safe for concurrent callers whereas the
 	// previous bool guard was not synchronized.
 	throttleReleased sync.Once
+	// gateRelease frees the DialGate slot at most once per dial attempt.
+	gateRelease func()
 	// sshClient is the SSH connection while it is up, for KeepAlive;
 	// guarded by clientMu.
 	clientMu  sync.Mutex
 	sshClient *ssh.Client
+}
+
+// SetDialGate sets the concurrency gate used by Start instead of throttleCh.
+func (c *ServerConnection) SetDialGate(gate DialGate) {
+	c.dialGate = gate
+}
+
+// SetConnectRetry configures transient dial/handshake retries for Start.
+func (c *ServerConnection) SetConnectRetry(retry ConnectRetry) {
+	c.connectRetry = retry
 }
 
 // KeepAliveRequest is the SSH global request KeepAlive sends, the one
@@ -335,51 +352,111 @@ func (c *ServerConnection) Start(ctx context.Context, cancel context.CancelFunc,
 
 	defer c.shutdownHandlerWithoutSession()
 
-	// Throttle how many connections can be established concurrently (based on ch length)
-	c.log().Debug(c.server, "Throttling connection", len(throttleCh), cap(throttleCh))
-
-	select {
-	case throttleCh <- struct{}{}:
-	case <-ctx.Done():
-		c.log().Debug(c.server, "Not establishing connection as context is done",
-			len(throttleCh), cap(throttleCh))
-		return
+	gate := c.dialGate
+	if gate == nil {
+		gate = ChannelDialGate{Ch: throttleCh}
 	}
-
-	c.log().Debug(c.server, "Throttling says that the connection can be established",
-		len(throttleCh), cap(throttleCh))
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		defer func() {
-			// Release the throttle slot on the way out regardless of which
-			// code path already attempted it.  throttleReleased.Do guarantees
-			// the drain happens exactly once even if handle() already released
-			// the slot early (the fast path when the session is fully up).
-			c.throttleReleased.Do(func() {
-				c.log().Debug(c.server, "Unthrottling connection (cleanup)",
-					len(throttleCh), cap(throttleCh))
-				<-throttleCh
-			})
-			cancel()
-		}()
+		defer cancel()
+		c.runConnectAttempts(ctx, cancel, gate, throttleCh, statsCh)
+	}()
+
+	<-done
+}
+
+// runConnectAttempts dials the server, retrying transient connect/handshake
+// failures with backoff while releasing the dial gate between attempts so
+// other hosts can proceed.
+func (c *ServerConnection) runConnectAttempts(ctx context.Context, cancel context.CancelFunc,
+	gate DialGate, throttleCh, statsCh chan struct{}) {
+
+	retry := c.connectRetry
+	maxAttempts := 1
+	if retry.MaxAttempts > 0 || retry.OnTransient != nil || retry.Sleep != nil || retry.OnEstablished != nil {
+		maxAttempts = retry.maxAttempts()
+	}
+	backoff := retry.initialBackoff()
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		c.throttleReleased = sync.Once{}
+		if !gate.Acquire(ctx) {
+			c.log().Debug(c.server, "Not establishing connection as context is done")
+			return
+		}
+		released := false
+		release := func() {
+			if released {
+				return
+			}
+			released = true
+			c.log().Debug(c.server, "Unthrottling connection")
+			gate.Release()
+		}
+		c.gateRelease = release
 
 		dial := c.dial
 		if c.dialFn != nil {
 			dial = c.dialFn
 		}
-		if err := dial(ctx, cancel, throttleCh, statsCh); err != nil {
-			if shouldReportConnectionError(ctx, err) {
-				c.handler.ReportServerError(err.Error())
-			}
-			if c.hostKeyCallback != nil && c.hostKeyCallback.Untrusted(c.server) {
-				c.log().Debug(c.server, "Not trusting host")
+		err := dial(ctx, cancel, throttleCh, statsCh)
+		c.gateRelease = nil
+		if err == nil {
+			release()
+			return
+		}
+		release()
+
+		if c.hostKeyCallback != nil && c.hostKeyCallback.Untrusted(c.server) {
+			c.log().Debug(c.server, "Not trusting host")
+		}
+		if !shouldReportConnectionError(ctx, err) {
+			return
+		}
+		lastAttempt := attempt == maxAttempts
+		if lastAttempt || !IsTransientConnectError(err) {
+			c.handler.ReportServerError(err.Error())
+			return
+		}
+		if retry.OnTransient != nil {
+			retry.OnTransient()
+		}
+		c.log().Debug(c.server, "Transient connect failure, retrying",
+			"attempt", attempt, "backoff", backoff, "err", err)
+		sleep := retry.Sleep
+		if sleep == nil {
+			sleep = sleepWithContext
+		}
+		if !sleep(ctx, backoff) {
+			return
+		}
+		if backoff < maxRetryBackoff {
+			next := backoff * 2
+			if next > maxRetryBackoff || next < backoff {
+				backoff = maxRetryBackoff
+			} else {
+				backoff = next
 			}
 		}
-	}()
+	}
+}
 
-	<-done
+const maxRetryBackoff = 8 * time.Second
+
+func sleepWithContext(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // shutdownHandlerWithoutSession shuts the handler down if Start ended
@@ -596,8 +673,17 @@ func (c *ServerConnection) finishSessionWork(ctx context.Context, cancel context
 func (c *ServerConnection) releaseSessionThrottle(throttleCh chan struct{}) {
 	// Release the throttle slot as soon as the session is fully established so
 	// the next pending connection can proceed without waiting for this session
-	// to finish. throttleReleased.Do remains idempotent with Start's cleanup.
+	// to finish. throttleReleased.Do remains idempotent with Start's cleanup
+	// and with gateRelease used by runConnectAttempts.
 	c.throttleReleased.Do(func() {
+		if c.gateRelease != nil {
+			c.log().Debug(c.server, "Unthrottling connection (session up)")
+			c.gateRelease()
+			if c.connectRetry.OnEstablished != nil {
+				c.connectRetry.OnEstablished()
+			}
+			return
+		}
 		c.log().Debug(c.server, "Unthrottling connection (session up)",
 			len(throttleCh), cap(throttleCh))
 		<-throttleCh

@@ -57,6 +57,8 @@ type baseClient struct {
 	hostKeyCallback client.HostKeyCallback
 	// Throttle how fast we initiate SSH connections concurrently
 	throttleCh chan struct{}
+	// dialGate adaptively limits concurrent SSH dials (fast Down, slow Up).
+	dialGate *connectors.AdaptiveDialGate
 	// The current connection-wide session specification.
 	sessionSpec SessionSpec
 	// tailFilter is the line filter of the tail workload that a switch of
@@ -105,13 +107,25 @@ type baseClient struct {
 
 func newBaseClient(args config.Args, cfg config.RuntimeConfig, loggers LoggerDependencies,
 	colorizer *brush.Brush, profile clientProfile) (baseClient, error) {
+	ceiling := args.ConnectionsPerCPU * runtime.GOMAXPROCS(0)
+	if ceiling < 1 {
+		ceiling = 1
+	}
+	floor := args.ConnectionsPerCPU
+	if floor < 2 {
+		floor = 2
+	}
+	if floor > ceiling {
+		floor = ceiling
+	}
 	c := baseClient{
 		mu:          newBaseClientMu(),
 		Args:        args,
 		cfg:         cfg,
 		colorizer:   colorizer,
 		loggers:     loggers.normalized(),
-		throttleCh:  make(chan struct{}, args.ConnectionsPerCPU*runtime.GOMAXPROCS(0)),
+		throttleCh:  make(chan struct{}, ceiling),
+		dialGate:    connectors.NewAdaptiveDialGate(ceiling, floor),
 		sessionSpec: startSessionSpec(args),
 		profile:     profile,
 		control:     &controlWriter{},
@@ -561,10 +575,23 @@ func (c *baseClient) makeConnectionWithState(server string, sshAuthMethods []gos
 		return connectors.NewServerless(args.UserName, c.profile.newHandler(server),
 			commands, sessionSpec, args.InteractiveQuery, c.runtime, c.clientLogger()), nil
 	}
-	return connectors.NewServerConnection(server, args.UserName, sshAuthMethods,
+	conn, err := connectors.NewServerConnection(server, args.UserName, sshAuthMethods,
 		hostKeyCallback, c.profile.newHandler(server), commands,
 		sessionSpec, args.InteractiveQuery, args.SSHPrivateKeyFilePath,
 		args.NoAuthKey, c.runtime, c.clientLogger())
+	if err != nil {
+		return nil, err
+	}
+	if c.dialGate != nil {
+		conn.SetDialGate(c.dialGate)
+		conn.SetConnectRetry(connectors.ConnectRetry{
+			MaxAttempts:   3,
+			Sleep:         c.sleepRetry,
+			OnTransient:   c.dialGate.Down,
+			OnEstablished: c.dialGate.Up,
+		})
+	}
+	return conn, nil
 }
 
 func (c *baseClient) sleepRetry(ctx context.Context, delay time.Duration) bool {

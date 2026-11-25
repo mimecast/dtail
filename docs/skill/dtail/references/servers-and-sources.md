@@ -11,8 +11,11 @@
 - `--discovery COMMA` forces a comma list, `--discovery FILE` a list file.
   These two take no `:options` suffix (`comma:a,b` is an error). Builds may
   add discovery modules; a `/regex/` server filter only applies to those.
-- `--cpc N` (default 10) bounds connection attempts per CPU core; DTail
-  scales to thousands of servers per client.
+- `--cpc N` (default 10) is the **ceiling** on connection attempts per CPU
+  core (`N × GOMAXPROCS`). The client adaptively throttles down quickly on
+  transient SSH handshake/dial failures (EOF, timeout) and retries the same
+  host a few times with backoff; it upthrottles slowly after successes.
+  Auth and host-key failures are not retried.
 - `--user NAME` is the SSH user (default: the local user).
 
 ## Serverless mode

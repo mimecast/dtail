@@ -85,6 +85,22 @@ Both apply to every client, `dtailhealth` and the jobs of `dserver`.
   per signature (a hardware key, `ssh-add -c`) and many servers, confirm
   promptly or raise `Common.SSHHandshakeTimeoutMs`.
 
+# Concurrent dials and connect retries
+
+`--cpc N` (default 10) is the **ceiling** on how many SSH dials may start at
+once per CPU core (`N × GOMAXPROCS`). The client also keeps an adaptive
+limit between that ceiling and a floor of about `max(2, N)`:
+
+* On a **transient** connect failure (handshake EOF, dial timeout, connection
+  reset/refused) the limit is **halved quickly**, the same host is retried up
+  to three times with backoff 2s → 4s → 8s, and the dial slot is freed while
+  waiting so other hosts can proceed.
+* On a session that comes up successfully the limit rises **slowly** (+1 after
+  several successes), so a storm recovers without immediately reopening the
+  floodgates.
+* Authentication failures, unknown/changed host keys and YubiKey sign errors
+  are **not** retried.
+
 # Client logs
 
 | Logger (`--logger`) | Diagnostics go to | Payload goes to |
