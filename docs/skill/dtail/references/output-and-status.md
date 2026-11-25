@@ -54,9 +54,15 @@ PROGRESS|bar=[######--------------]|progress%=30.0|progress=1.20GiB/4.00GiB|rate
 | `reporting` | Servers that reported progress / servers. |
 | `bytes`, `total` | The same byte counts as raw numbers, last. |
 
-How to report it to a user (agents): start the command in the background
-with `--progress` and stderr in a file, then about every 10 seconds, until
-the command exits, take the last `PROGRESS` line and show it as one line:
+How to report it to a user (agents) — **required for `dcat`, `dgrep`,
+`dmap`**: start the command in the background with `--progress` and
+stderr in a file, then **every 10 seconds** until the command exits, take
+the last `PROGRESS` line and **post a message in the user chat** (not
+only into a terminal log). The message must include `progress%` as a
+clear percentage (e.g. `Progress: 12.3%`), and should also show bar,
+`progress` (bytes), `rate`, `eta`, and `reporting` when it is below the
+server count. Keep posting on that cadence even while you do other work
+in parallel (skill edits, reading docs, summarizing partial output).
 
 ```sh
 dmap --servers servers.txt --files '/var/log/app/*.log.gz' --no-interactive \
@@ -64,18 +70,16 @@ dmap --servers servers.txt --files '/var/log/app/*.log.gz' --no-interactive \
 pid=$!
 while kill -0 "$pid" 2>/dev/null; do
     sleep 10
-    tail -n 1 progress.txt     # -> tell the user: bar, progress%, progress, eta
+    tail -n 1 progress.txt     # -> chat to the user: Progress: N% | ...
 done
 wait "$pid"; echo "exit=$?"; tail -n 1 progress.txt
 ```
 
-If the agent's tools can not loop like this in one call, check the
-progress file in a separate call about every 10 seconds instead. Show the
-`bar` field as it is, `progress%`, `progress` and `eta`, and name
-`reporting` when it is below the server count. A read shorter than
-10 seconds only needs the final line. If `eta` is `unknown`, estimate it
-from two lines taken `t` seconds apart: `(total - bytes2) / ((bytes2 -
-bytes1) / t)`.
+If the agent's tools can not loop like this in one call, poll the
+progress file in a separate call every 10 seconds and emit a chat
+update each time. A read shorter than 10 seconds only needs the final
+line. If `eta` is `unknown`, estimate it from two lines taken `t`
+seconds apart: `(total - bytes2) / ((bytes2 - bytes1) / t)`.
 
 Caveats:
 - `reporting` below the server count: servers still connecting, down, or

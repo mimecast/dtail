@@ -29,30 +29,42 @@ scheduled jobs, and building/testing DTail itself.
 
 ## Rules for agents
 
-1. **Name the servers.** No `--servers` means local serverless mode, not
+1. **Ask how to run DTail before the first command.** At the start of a
+   task that will run `dcat`/`dgrep`/`dtail`/`dmap` (or several queries),
+   ask the user which mode they want and wait for the answer:
+   - **Agent runs** — you execute the clients, watch progress, and
+     summarise results (default if they already said so this session).
+   - **Guide me** — you propose exact commands; the user types them in
+     their own terminal and pastes back what matters. Prefer this when
+     they care about **token cost**: large outputs stay out of the agent
+     context. In guide mode do not run the clients yourself unless they
+     ask you to take over, and **never** put `--plain` on the commands
+     (they are reading a human terminal; keep normal prefixes/colors).
+2. **Name the servers.** No `--servers` means local serverless mode, not
    "all hosts". Get the host list (comma list or a file of `HOST[:PORT]`
    lines) from the user or their context.
-2. **Prefer finite commands.** `dgrep`, `dcat`, `dmap` end on their own.
+3. **Prefer finite commands.** `dgrep`, `dcat`, `dmap` end on their own.
    `dtail` follows forever: bound it with `--shutdownAfter SECONDS`.
-3. **Never leave a client waiting for a terminal.** Pass `--no-interactive`
+4. **Never leave a client waiting for a terminal.** Pass `--no-interactive`
    to `dtail` and `dmap` when a TTY may be attached; always give `dmap` a
    `--query` (without one it opens the query builder on a terminal, or exits
    `1` with `no mapreduce query specified`).
-4. **Quote** globs, regexes and queries in single quotes (queries hold `$`).
+5. **Quote** globs, regexes and queries in single quotes (queries hold `$`).
    Use `--files`, `--regex`/`--grep` and `--query` rather than positional
    arguments; flags go before positional paths.
-5. **Machine-readable output:** `--plain --logger stdout`, or at least
-   `--noColor`: colors are not turned off for pipes. Server warnings can
-   still appear in the stream.
-6. **Check the exit status and WARN lines** before calling a result
+6. **Machine-readable output (agent-runs mode only):** `--plain --logger
+   stdout`, or at least `--noColor`: colors are not turned off for pipes.
+   Server warnings can still appear in the stream. Guide-me commands omit
+   `--plain` (rule 1).
+7. **Check the exit status and WARN lines** before calling a result
    complete: `dgrep` exits `0` with no match; `dmap` exits `0` even with an
    incomplete result and says so in a WARN line.
-7. **Report scope:** hosts and paths queried, what failed or was missing.
+8. **Report scope:** hosts and paths queried, what failed or was missing.
    A subset of hosts answering is not a fleet-wide answer.
-8. **Host keys:** an unknown host asks a question on the terminal. Use
+9. **Host keys:** an unknown host asks a question on the terminal. Use
    `--trustAllHosts` only if the user accepts that trust decision; a
    *changed* key is refused unless `--trustChangedHostKeys` is also given.
-9. **Show the progress of every `dcat`, `dgrep` and `dmap` periodically.**
+10. **Show the progress of every `dcat`, `dgrep` and `dmap` periodically.**
    Always pass `--progress` and run the command in the background, stdout
    to a file and stderr to another: `dgrep --plain --progress ... >
    out.txt 2> progress.txt &`. About **every 10 seconds** until it ends,
@@ -62,13 +74,13 @@ scheduled jobs, and building/testing DTail itself.
    about 34 s left, 2/2 servers reporting". Do not wait silently for the
    result. When the command ends, report from the final line, then the
    result. Fields and caveats: [output-and-status.md](references/output-and-status.md#read-progress).
-10. **Do not guess table and field names, and do not scrape the terminal
+11. **Do not guess table and field names, and do not scrape the terminal
     UI.** When the fields of a log are unknown, or more than one query is
     needed, open a control session (`dmap --control json`), ask it for
     `fields`, then send `query` requests and read the JSON results. It
     keeps the connections open between requests:
     [agent-control.md](references/agent-control.md).
-11. **Keep diagnostics out of your context.** Send stdout and stderr of
+12. **Keep diagnostics out of your context.** Send stdout and stderr of
     long runs to files and read only what you need (the last progress
     line, the response of your request). With `--control json` the client
     logs to its log file, not to stdout; leave that default.

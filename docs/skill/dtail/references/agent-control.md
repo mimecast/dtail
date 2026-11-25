@@ -14,6 +14,12 @@ interactive mode. Full reference: `doc/agent-control.md` in the repository.
 For a single known query, plain `dmap --query '...' --no-interactive` is
 still fine.
 
+Before the first control session (or any DTail client run), ask whether
+**you** should run the commands or **guide** the user to type them in a
+terminal — guide mode keeps large outputs out of the agent context (see
+rule 1 in [SKILL.md](../SKILL.md)). Guided commands never include
+`--plain`.
+
 ## Start
 
 ```sh
@@ -50,8 +56,10 @@ with `"ok":true` and a `result`, or `"ok":false` and an `error`. Lines with
 `"event"` are not responses: `ready` (first line), `progress` (while a query
 runs, with the request's id), `result` (query results of a `dtail` session).
 
-For a long query, show the user the last `progress` event about every 10
-seconds while you wait: `grep '"event":"progress"' "$dir/out" | tail -n 1`
+For a long query, **post to the user chat** the last `progress` event
+every 10 seconds while you wait (include the percent, same cadence as
+`dcat`/`dgrep`/`dmap --progress`):
+`grep '"event":"progress"' "$dir/out" | tail -n 1`
 (`percent`, `bytes`, `total`, `eta`).
 
 ## Commands
