@@ -13,9 +13,10 @@
   add discovery modules; a `/regex/` server filter only applies to those.
 - `--cpc N` (default 10) is the **ceiling** on connection attempts per CPU
   core (`N × GOMAXPROCS`). The client adaptively throttles down quickly on
-  transient SSH handshake/dial failures (EOF, timeout) and retries the same
-  host a few times with backoff; it upthrottles slowly after successes.
-  Auth and host-key failures are not retried.
+  transient SSH handshake/dial failures (EOF, timeout), puts that host back
+  on the end of the connect backlog (retry later; other remotes first), and
+  upthrottles slowly after successes. Auth and host-key failures are not
+  re-queued.
 - `--user NAME` is the SSH user (default: the local user).
 
 ## Serverless mode

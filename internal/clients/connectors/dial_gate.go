@@ -3,7 +3,6 @@ package connectors
 import (
 	"context"
 	"sync"
-	"time"
 )
 
 // DialGate limits how many SSH dials may start at once. Acquire returns false
@@ -174,22 +173,22 @@ func (g *AdaptiveDialGate) removeWaiter(wait chan struct{}) {
 	}
 }
 
-// ConnectRetry configures how ServerConnection retries transient dial and
-// handshake failures before reporting them.
+// ConnectRetry configures how a single dial attempt reports failures and
+// notifies the adaptive dial gate. Re-queuing onto the client's connect
+// backlog (so other remotes are tried first) is done by the client, not here.
 type ConnectRetry struct {
-	// MaxAttempts is the number of dial attempts (default 3 when zero for
-	// the adaptive path; set to 1 to disable retries).
+	// MaxAttempts is the total dial attempts allowed for this remote
+	// (default 3 when zero). Used with Attempt to decide whether to report
+	// a transient failure to the user yet.
 	MaxAttempts int
-	// Sleep waits delay or returns false when ctx is done.
-	Sleep func(ctx context.Context, delay time.Duration) bool
-	// OnTransient is called after a transient failure before the backoff
-	// sleep (typically AdaptiveDialGate.Down).
+	// Attempt is the 1-based attempt number of this Start (default 1).
+	Attempt int
+	// OnTransient is called after a transient failure (typically
+	// AdaptiveDialGate.Down).
 	OnTransient func()
 	// OnEstablished is called once the SSH session is up (typically
 	// AdaptiveDialGate.Up).
 	OnEstablished func()
-	// InitialBackoff is the first retry delay (default 2s).
-	InitialBackoff time.Duration
 }
 
 func (r ConnectRetry) maxAttempts() int {
@@ -199,9 +198,16 @@ func (r ConnectRetry) maxAttempts() int {
 	return 3
 }
 
-func (r ConnectRetry) initialBackoff() time.Duration {
-	if r.InitialBackoff > 0 {
-		return r.InitialBackoff
+func (r ConnectRetry) attempt() int {
+	if r.Attempt > 0 {
+		return r.Attempt
 	}
-	return 2 * time.Second
+	return 1
+}
+
+// configured reports whether the client set ConnectRetry for the backlog
+// path. An empty ConnectRetry keeps the historical "report every failure"
+// Start behaviour (tests and callers that do not re-queue).
+func (r ConnectRetry) configured() bool {
+	return r.MaxAttempts > 0 || r.Attempt > 0 || r.OnTransient != nil || r.OnEstablished != nil
 }

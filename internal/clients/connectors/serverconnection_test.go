@@ -971,13 +971,12 @@ func TestServerConnectionStartReportsDialFailure(t *testing.T) {
 	}
 }
 
-func TestServerConnectionRetriesTransientHandshakeEOF(t *testing.T) {
+func TestServerConnectionDefersReportOnTransientUntilFinalAttempt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	var dials atomic.Int32
 	var downs atomic.Int32
-	var ups atomic.Int32
 	handler := &mockHandler{}
 	gate := NewAdaptiveDialGate(4, 1)
 	conn := &ServerConnection{
@@ -985,38 +984,38 @@ func TestServerConnectionRetriesTransientHandshakeEOF(t *testing.T) {
 		handler:         handler,
 		hostKeyCallback: testHostKeyCallback{},
 		dialFn: func(context.Context, context.CancelFunc, chan struct{}, chan struct{}) error {
-			n := dials.Add(1)
-			if n < 3 {
-				return errors.New("SSH handshake failed for srv1: EOF")
-			}
-			return nil
+			dials.Add(1)
+			return errors.New("SSH handshake failed for srv1: EOF")
 		},
 	}
 	conn.SetDialGate(gate)
 	conn.SetConnectRetry(ConnectRetry{
-		MaxAttempts:   3,
-		InitialBackoff: time.Millisecond,
-		Sleep: func(context.Context, time.Duration) bool { return true },
-		OnTransient:   func() { downs.Add(1); gate.Down() },
-		OnEstablished: func() { ups.Add(1); gate.Up() },
+		MaxAttempts: 3,
+		Attempt:     1,
+		OnTransient: func() { downs.Add(1); gate.Down() },
 	})
 
 	conn.Start(ctx, cancel, make(chan struct{}, 4), make(chan struct{}, 4))
-	if got := dials.Load(); got != 3 {
-		t.Fatalf("dials = %d, want 3", got)
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("dials = %d, want 1 (no in-place retry)", got)
 	}
-	if got := downs.Load(); got != 2 {
-		t.Fatalf("Down calls = %d, want 2", got)
-	}
-	if handler.status != 0 {
-		t.Fatalf("handler status = %d, want 0 after successful retry", handler.status)
+	if got := downs.Load(); got != 1 {
+		t.Fatalf("Down calls = %d, want 1", got)
 	}
 	if handler.serverError != "" {
-		t.Fatalf("server error = %q, want empty on success", handler.serverError)
+		t.Fatalf("server error = %q, want empty so client can re-queue", handler.serverError)
 	}
-	// OnEstablished runs only when the session is up (releaseSessionThrottle);
-	// dialFn success without a session does not call it.
-	_ = ups
+	if !IsTransientConnectError(conn.LastDialError()) {
+		t.Fatalf("LastDialError = %v, want transient", conn.LastDialError())
+	}
+
+	handler2 := &mockHandler{}
+	conn.handler = handler2
+	conn.SetConnectRetry(ConnectRetry{MaxAttempts: 3, Attempt: 3, OnTransient: gate.Down})
+	conn.Start(ctx, cancel, make(chan struct{}, 4), make(chan struct{}, 4))
+	if handler2.serverError == "" {
+		t.Fatal("expected SERVER error on final attempt")
+	}
 }
 
 func TestServerConnectionDoesNotRetryAuthFailure(t *testing.T) {
@@ -1034,15 +1033,11 @@ func TestServerConnectionDoesNotRetryAuthFailure(t *testing.T) {
 			return errors.New("SSH handshake failed: unable to authenticate, no supported methods remain")
 		},
 	}
-	conn.SetConnectRetry(ConnectRetry{
-		MaxAttempts:    3,
-		InitialBackoff: time.Millisecond,
-		Sleep:          func(context.Context, time.Duration) bool { return true },
-	})
+	conn.SetConnectRetry(ConnectRetry{MaxAttempts: 3, Attempt: 1})
 
 	conn.Start(ctx, cancel, make(chan struct{}, 1), make(chan struct{}, 1))
 	if got := dials.Load(); got != 1 {
-		t.Fatalf("dials = %d, want 1 (no retry on auth failure)", got)
+		t.Fatalf("dials = %d, want 1", got)
 	}
 	if handler.status != 1 {
 		t.Fatalf("handler status = %d, want 1", handler.status)

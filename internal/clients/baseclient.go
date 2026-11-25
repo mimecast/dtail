@@ -316,11 +316,19 @@ func (c *baseClient) runConnections(ctx context.Context, statsCh <-chan string) 
 		return c.holdBuilderSessions(ctx)
 	}
 
-	var wg sync.WaitGroup
 	connections := c.snapshotConnections()
+	if c.profile.retry {
+		// Follow mode keeps one dedicated reconnect loop per remote.
+		return c.runConnectionsDedicated(ctx, connections)
+	}
+	return c.runConnectionsBacklog(ctx, connections)
+}
+
+// runConnectionsDedicated starts one goroutine per remote (dtail follow).
+func (c *baseClient) runConnectionsDedicated(ctx context.Context, connections []connectors.Connector) (status int) {
+	var wg sync.WaitGroup
 	wg.Add(len(connections))
 	var mutex sync.Mutex
-
 	for i, conn := range connections {
 		go func(i int, conn connectors.Connector) {
 			defer wg.Done()
@@ -332,9 +340,98 @@ func (c *baseClient) runConnections(ctx context.Context, statsCh <-chan string) 
 			}
 		}(i, conn)
 	}
-
 	wg.Wait()
-	return
+	return status
+}
+
+// runConnectionsBacklog dials remotes from a shared queue. A transient
+// connect failure puts that remote at the end of the backlog (with backoff)
+// so workers keep opening new servers instead of immediately retrying the
+// same failed host.
+func (c *baseClient) runConnectionsBacklog(ctx context.Context, connections []connectors.Connector) (status int) {
+	if len(connections) == 0 {
+		return 0
+	}
+	jobs := make([]connectJob, 0, len(connections))
+	for i, conn := range connections {
+		jobs = append(jobs, connectJob{index: i, attempt: 1, conn: conn})
+	}
+	backlog := newConnectBacklog(jobs)
+
+	workers := cap(c.throttleCh)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(connections) {
+		workers = len(connections)
+	}
+
+	var wg sync.WaitGroup
+	var mutex sync.Mutex
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				job, ok := backlog.take(ctx, c.now)
+				if !ok {
+					return
+				}
+				c.prepareConnectAttempt(job)
+				connStatus := c.runSession(ctx, job.index, job.conn)
+
+				if ctx.Err() == nil && job.attempt < maxConnectAttempts && transientDialFailure(job.conn) {
+					server := job.conn.Server()
+					next, err := c.recreateConnection(job.index, server)
+					if err != nil {
+						c.clientLogger().Error(server, "Unable to recreate connection for retry", err)
+						mutex.Lock()
+						if connStatus > status {
+							status = connStatus
+						}
+						mutex.Unlock()
+						backlog.finish()
+						continue
+					}
+					c.clientLogger().Debug(server, "Re-queueing after transient connect failure",
+						"attempt", job.attempt, "backoff", connectRetryBackoff(job.attempt))
+					backlog.push(connectJob{
+						index:   job.index,
+						attempt: job.attempt + 1,
+						readyAt: c.now().Add(connectRetryBackoff(job.attempt)),
+						conn:    next,
+					})
+					continue
+				}
+
+				mutex.Lock()
+				if connStatus > status {
+					status = connStatus
+				}
+				mutex.Unlock()
+				backlog.finish()
+			}
+		}()
+	}
+	wg.Wait()
+	return status
+}
+
+func (c *baseClient) prepareConnectAttempt(job connectJob) {
+	conn, ok := job.conn.(*connectors.ServerConnection)
+	if !ok {
+		return
+	}
+	retry := connectors.ConnectRetry{
+		MaxAttempts: maxConnectAttempts,
+		Attempt:     job.attempt,
+	}
+	if c.dialGate != nil {
+		conn.SetDialGate(c.dialGate)
+		retry.OnTransient = c.dialGate.Down
+		retry.OnEstablished = c.dialGate.Up
+	}
+	conn.SetConnectRetry(retry)
 }
 
 // startConnection runs the sessions of connection i, starting with conn,
@@ -584,9 +681,10 @@ func (c *baseClient) makeConnectionWithState(server string, sshAuthMethods []gos
 	}
 	if c.dialGate != nil {
 		conn.SetDialGate(c.dialGate)
+		// Attempt is filled in per job by prepareConnectAttempt.
 		conn.SetConnectRetry(connectors.ConnectRetry{
-			MaxAttempts:   3,
-			Sleep:         c.sleepRetry,
+			MaxAttempts:   maxConnectAttempts,
+			Attempt:       1,
 			OnTransient:   c.dialGate.Down,
 			OnEstablished: c.dialGate.Up,
 		})

@@ -85,8 +85,10 @@ type ServerConnection struct {
 	// dialGate, when set, replaces the Start throttleCh for Acquire/Release
 	// (adaptive concurrency). Nil keeps the historical channel throttle.
 	dialGate DialGate
-	// connectRetry, when set, retries transient dial/handshake failures.
+	// connectRetry, when set, controls failure reporting and dial-gate hooks.
 	connectRetry ConnectRetry
+	// lastDialErr is the error of the most recent dial/handshake attempt.
+	lastDialErr error
 	// throttleReleased ensures the throttle slot is returned to throttleCh
 	// exactly once, even if both the early-release path in handle() and the
 	// deferred cleanup in Start() execute concurrently or the same goroutine
@@ -106,9 +108,14 @@ func (c *ServerConnection) SetDialGate(gate DialGate) {
 	c.dialGate = gate
 }
 
-// SetConnectRetry configures transient dial/handshake retries for Start.
+// SetConnectRetry configures failure reporting and dial-gate hooks for Start.
 func (c *ServerConnection) SetConnectRetry(retry ConnectRetry) {
 	c.connectRetry = retry
+}
+
+// LastDialError returns the error of the most recent dial/handshake attempt.
+func (c *ServerConnection) LastDialError() error {
+	return c.lastDialErr
 }
 
 // KeepAliveRequest is the SSH global request KeepAlive sends, the one
@@ -367,96 +374,63 @@ func (c *ServerConnection) Start(ctx context.Context, cancel context.CancelFunc,
 	<-done
 }
 
-// runConnectAttempts dials the server, retrying transient connect/handshake
-// failures with backoff while releasing the dial gate between attempts so
-// other hosts can proceed.
+// runConnectAttempts performs one dial. Transient failures are recorded on
+// lastDialErr without reporting when earlier attempts remain, so the client
+// can put the remote back on the shared connect backlog and try other hosts
+// first.
 func (c *ServerConnection) runConnectAttempts(ctx context.Context, cancel context.CancelFunc,
 	gate DialGate, throttleCh, statsCh chan struct{}) {
 
-	retry := c.connectRetry
-	maxAttempts := 1
-	if retry.MaxAttempts > 0 || retry.OnTransient != nil || retry.Sleep != nil || retry.OnEstablished != nil {
-		maxAttempts = retry.maxAttempts()
+	c.lastDialErr = nil
+	c.throttleReleased = sync.Once{}
+	if !gate.Acquire(ctx) {
+		c.log().Debug(c.server, "Not establishing connection as context is done")
+		return
 	}
-	backoff := retry.initialBackoff()
-
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		c.throttleReleased = sync.Once{}
-		if !gate.Acquire(ctx) {
-			c.log().Debug(c.server, "Not establishing connection as context is done")
+	released := false
+	release := func() {
+		if released {
 			return
 		}
-		released := false
-		release := func() {
-			if released {
-				return
-			}
-			released = true
-			c.log().Debug(c.server, "Unthrottling connection")
-			gate.Release()
-		}
-		c.gateRelease = release
+		released = true
+		c.log().Debug(c.server, "Unthrottling connection")
+		gate.Release()
+	}
+	c.gateRelease = release
 
-		dial := c.dial
-		if c.dialFn != nil {
-			dial = c.dialFn
-		}
-		err := dial(ctx, cancel, throttleCh, statsCh)
-		c.gateRelease = nil
-		if err == nil {
-			release()
-			return
-		}
+	dial := c.dial
+	if c.dialFn != nil {
+		dial = c.dialFn
+	}
+	err := dial(ctx, cancel, throttleCh, statsCh)
+	c.gateRelease = nil
+	if err == nil {
 		release()
-
-		if c.hostKeyCallback != nil && c.hostKeyCallback.Untrusted(c.server) {
-			c.log().Debug(c.server, "Not trusting host")
-		}
-		if !shouldReportConnectionError(ctx, err) {
-			return
-		}
-		lastAttempt := attempt == maxAttempts
-		if lastAttempt || !IsTransientConnectError(err) {
-			c.handler.ReportServerError(err.Error())
-			return
-		}
-		if retry.OnTransient != nil {
-			retry.OnTransient()
-		}
-		c.log().Debug(c.server, "Transient connect failure, retrying",
-			"attempt", attempt, "backoff", backoff, "err", err)
-		sleep := retry.Sleep
-		if sleep == nil {
-			sleep = sleepWithContext
-		}
-		if !sleep(ctx, backoff) {
-			return
-		}
-		if backoff < maxRetryBackoff {
-			next := backoff * 2
-			if next > maxRetryBackoff || next < backoff {
-				backoff = maxRetryBackoff
-			} else {
-				backoff = next
-			}
-		}
+		return
 	}
-}
+	release()
+	c.lastDialErr = err
 
-const maxRetryBackoff = 8 * time.Second
+	if c.hostKeyCallback != nil && c.hostKeyCallback.Untrusted(c.server) {
+		c.log().Debug(c.server, "Not trusting host")
+	}
+	if !shouldReportConnectionError(ctx, err) {
+		return
+	}
 
-func sleepWithContext(ctx context.Context, delay time.Duration) bool {
-	if delay <= 0 {
-		return true
+	retry := c.connectRetry
+	transient := IsTransientConnectError(err)
+	if transient && retry.OnTransient != nil {
+		retry.OnTransient()
 	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
+	// Defer reporting only when the client configured ConnectRetry for the
+	// backlog path and earlier attempts remain; otherwise report at once.
+	if retry.configured() && transient && retry.attempt() < retry.maxAttempts() {
+		c.log().Debug(c.server, "Transient connect failure, re-queue expected",
+			"attempt", retry.attempt(), "err", err)
+		return
 	}
+	c.handler.ReportServerError(err.Error())
 }
 
 // shutdownHandlerWithoutSession shuts the handler down if Start ended
