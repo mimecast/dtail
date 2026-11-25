@@ -92,10 +92,14 @@ once per CPU core (`N × GOMAXPROCS`). The client also keeps an adaptive
 limit between that ceiling and a floor of about `max(2, N)`:
 
 * On a **transient** connect failure (handshake EOF, dial timeout, connection
-  reset/refused) the limit is **halved quickly**, and that host is put back on
+  reset/refused) the limit is **halved quickly**. For one-shot `dcat` /
+  `dgrep` / `dmap` (no `--interactive-query`) that host is also put back on
   the **end of the connect backlog** (ready after backoff 2s → 4s → 8s, up to
   three attempts). Workers keep dialling other remotes first instead of
   immediately retrying the failed host.
+* `--interactive-query` and `dtail` follow mode keep one dial loop per remote
+  and report a refused host at once (no backlog re-queue), so `:probe` and
+  the exit status see it as done.
 * On a session that comes up successfully the limit rises **slowly** (+1 after
   several successes), so a storm recovers without immediately reopening the
   floodgates.

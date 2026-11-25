@@ -317,8 +317,11 @@ func (c *baseClient) runConnections(ctx context.Context, statsCh <-chan string) 
 	}
 
 	connections := c.snapshotConnections()
-	if c.profile.retry {
+	if c.profile.retry || c.InteractiveQuery {
 		// Follow mode keeps one dedicated reconnect loop per remote.
+		// Interactive query dials each remote once and reports failures at
+		// once (no backlog re-queue): :probe and exit status must see a
+		// refused host as done, not still waiting on deferred retries.
 		return c.runConnectionsDedicated(ctx, connections)
 	}
 	return c.runConnectionsBacklog(ctx, connections)
@@ -681,9 +684,10 @@ func (c *baseClient) makeConnectionWithState(server string, sshAuthMethods []gos
 	}
 	if c.dialGate != nil {
 		conn.SetDialGate(c.dialGate)
-		// Attempt is filled in per job by prepareConnectAttempt.
+		// Default: report failures at once (MaxAttempts 1). The backlog path
+		// overrides this in prepareConnectAttempt for multi-attempt re-queue.
 		conn.SetConnectRetry(connectors.ConnectRetry{
-			MaxAttempts:   maxConnectAttempts,
+			MaxAttempts:   1,
 			Attempt:       1,
 			OnTransient:   c.dialGate.Down,
 			OnEstablished: c.dialGate.Up,
