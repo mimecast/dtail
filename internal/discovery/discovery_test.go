@@ -442,3 +442,20 @@ func TestModulesWithoutOptionsStillWork(t *testing.T) {
 		}
 	}
 }
+
+// TestWithoutRetriesChainsAndMarksTheDiscovery verifies the option modules
+// read to fail at once, and that it chains after New.
+func TestWithoutRetriesChainsAndMarksTheDiscovery(t *testing.T) {
+	t.Parallel()
+
+	d, err := New("", "host1", Shuffle, testLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.noRetries {
+		t.Fatal("a new discovery must retry by default")
+	}
+	if got := d.WithoutRetries(); got != d || !d.noRetries {
+		t.Fatalf("WithoutRetries must mark and return the same discovery, got %p (want %p), marked %v", got, d, d.noRetries)
+	}
+}

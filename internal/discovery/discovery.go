@@ -38,6 +38,9 @@ type Discovery struct {
 	order ServerOrder
 	// Logger for discovery diagnostics.
 	logger logging.Logger
+	// Set by WithoutRetries: modules that wait and retry on temporary
+	// failures (e.g. a rate limited config server) fail at once instead.
+	noRetries bool
 }
 
 // New returns a new discovery method. The method is a module name, optionally
@@ -78,6 +81,17 @@ func New(method, server string, order ServerOrder, logger logging.Logger) (*Disc
 	}
 
 	return &d, nil
+}
+
+// WithoutRetries makes the discovery fail at once on temporary failures,
+// where a module could otherwise wait and retry (a build's module may take a
+// rate limited server's Retry-After into account, for example). Use it for
+// lookups that have a fallback of their own and must not block, such as the
+// scheduler sizing job groups. The built-in COMMA and FILE modules never retry.
+// It returns d so it chains after New.
+func (d *Discovery) WithoutRetries() *Discovery {
+	d.noRetries = true
+	return d
 }
 
 // parseMethod splits a discovery method "MODULE[:options]" into its module

@@ -313,7 +313,10 @@ func (s *scheduler) discoverGroupLimit(ctx context.Context, args config.Args, li
 	finder, err := discovery.New(args.Discovery, args.ServersStr, discovery.Shuffle, s.log())
 	var servers []string
 	if err == nil {
-		servers, err = finder.ServerList()
+		// This lookup only sizes the job group and falls back to one job at a
+		// time, and the scheduler runs every minute: never wait for a rate
+		// limited config server here.
+		servers, err = finder.WithoutRetries().ServerList()
 	}
 	if err != nil {
 		s.log().Warn("Running jobs one at a time as their servers can not be discovered", err)
