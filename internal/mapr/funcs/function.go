@@ -21,7 +21,7 @@ type FunctionStack []Function
 
 // functionTable lists every function of a set condition (e.g. the maskdigits
 // of "set $foo = maskdigits($bar)") with its callback, in the order of
-// doc/querylanguage.md. The parser (lookupCallback) and Names, which the
+// docs/querylanguage.md. The parser (lookupCallback) and Names, which the
 // interactive query completer reads, share this one table so that they
 // cannot drift apart.
 var functionTable = [...]Function{

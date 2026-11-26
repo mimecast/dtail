@@ -14,7 +14,7 @@ import (
 // a double quote; a bareword equal to a clause keyword starts a clause; the
 // first word of group, order and rorder is dropped when it is by; and the
 // parser strips one pair of backticks around a whole token, quoted or not
-// (doc/querylanguage.md).
+// (docs/querylanguage.md).
 
 // queryFieldWords returns names as they are written as a field of a query:
 // a name the query tokenizer would split or read as something else (a

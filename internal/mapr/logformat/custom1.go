@@ -21,7 +21,7 @@ func (p *custom1Parser) MakeFields(maprLine, _ string) (map[string]string, error
 // A format needs no probe of its own: Probe runs ProbeWithParser, which parses
 // the sampled lines with MakeFields above, when the parser does not implement
 // Prober. To name tables, list a fixed schema, hide fields or supply better
-// sample values, implement Prober, e.g. (see doc/logformats.md, "Custom
+// sample values, implement Prober, e.g. (see docs/logformats.md, "Custom
 // probes"):
 //
 //	var _ Prober = (*custom1Parser)(nil)

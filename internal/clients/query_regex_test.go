@@ -34,7 +34,7 @@ func TestMaprRegexForQueryStaysALiteral(t *testing.T) {
 		},
 		{
 			// from * reads every MAPREDUCE line, whatever its table, as
-			// doc/querylanguage.md says; it used to match only the lines
+			// docs/querylanguage.md says; it used to match only the lines
 			// of the table without a name.
 			name:      "any table",
 			query:     &mapr.Query{Table: "*"},

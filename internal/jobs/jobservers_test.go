@@ -22,7 +22,7 @@ const testBindAddress = "127.0.0.1"
 
 // TestJobServersStr checks that job Servers are trimmed and empty entries
 // dropped before they are joined, and that a list with no server left means
-// this dserver (its SSHBindAddress), as doc/server-configuration.md says.
+// this dserver (its SSHBindAddress), as docs/server-configuration.md says.
 func TestJobServersStr(t *testing.T) {
 	t.Parallel()
 

@@ -351,6 +351,13 @@ func (c *baseClient) runConnectionsDedicated(ctx context.Context, connections []
 // connect failure puts that remote at the end of the backlog (with backoff)
 // so workers keep opening new servers instead of immediately retrying the
 // same failed host.
+//
+// --cpc × GOMAXPROCS bounds the dials in flight, not the sessions: once a
+// session is up its worker hands dialing over to a new worker (see
+// runConnectPool), so the number of concurrent sessions grows dynamically
+// up to every remote of the backlog. Before, the fixed pool of workers
+// held one session each until it ended, which capped dgrep, dcat and dmap
+// at 20 servers on a 2-core client however long the server list was.
 func (c *baseClient) runConnectionsBacklog(ctx context.Context, connections []connectors.Connector) (status int) {
 	if len(connections) == 0 {
 		return 0
@@ -361,66 +368,35 @@ func (c *baseClient) runConnectionsBacklog(ctx context.Context, connections []co
 	}
 	backlog := newConnectBacklog(jobs)
 
-	workers := cap(c.throttleCh)
-	if workers < 1 {
-		workers = 1
-	}
-	if workers > len(connections) {
-		workers = len(connections)
-	}
+	return runConnectPool(ctx, backlog, c.now, cap(c.throttleCh),
+		func(job connectJob, sessionUp func()) (int, *connectJob) {
+			c.prepareConnectAttempt(job, sessionUp)
+			connStatus := c.runSession(ctx, job.index, job.conn)
 
-	var wg sync.WaitGroup
-	var mutex sync.Mutex
-	wg.Add(workers)
-	for w := 0; w < workers; w++ {
-		go func() {
-			defer wg.Done()
-			for {
-				job, ok := backlog.take(ctx, c.now)
-				if !ok {
-					return
-				}
-				c.prepareConnectAttempt(job)
-				connStatus := c.runSession(ctx, job.index, job.conn)
-
-				if ctx.Err() == nil && job.attempt < maxConnectAttempts && transientDialFailure(job.conn) {
-					server := job.conn.Server()
-					next, err := c.recreateConnection(job.index, server)
-					if err != nil {
-						c.clientLogger().Error(server, "Unable to recreate connection for retry", err)
-						mutex.Lock()
-						if connStatus > status {
-							status = connStatus
-						}
-						mutex.Unlock()
-						backlog.finish()
-						continue
-					}
-					c.clientLogger().Debug(server, "Re-queueing after transient connect failure",
-						"attempt", job.attempt, "backoff", connectRetryBackoff(job.attempt))
-					backlog.push(connectJob{
-						index:   job.index,
-						attempt: job.attempt + 1,
-						readyAt: c.now().Add(connectRetryBackoff(job.attempt)),
-						conn:    next,
-					})
-					continue
-				}
-
-				mutex.Lock()
-				if connStatus > status {
-					status = connStatus
-				}
-				mutex.Unlock()
-				backlog.finish()
+			if ctx.Err() != nil || job.attempt >= maxConnectAttempts || !transientDialFailure(job.conn) {
+				return connStatus, nil
 			}
-		}()
-	}
-	wg.Wait()
-	return status
+			server := job.conn.Server()
+			next, err := c.recreateConnection(job.index, server)
+			if err != nil {
+				c.clientLogger().Error(server, "Unable to recreate connection for retry", err)
+				return connStatus, nil
+			}
+			c.clientLogger().Debug(server, "Re-queueing after transient connect failure",
+				"attempt", job.attempt, "backoff", connectRetryBackoff(job.attempt))
+			return connStatus, &connectJob{
+				index:   job.index,
+				attempt: job.attempt + 1,
+				readyAt: c.now().Add(connectRetryBackoff(job.attempt)),
+				conn:    next,
+			}
+		})
 }
 
-func (c *baseClient) prepareConnectAttempt(job connectJob) {
+// prepareConnectAttempt sets the adaptive dial gate and the retry policy of
+// job's connection. sessionUp is called once the SSH session is up, when the
+// connection gives its dial slot back (see runConnectPool).
+func (c *baseClient) prepareConnectAttempt(job connectJob, sessionUp func()) {
 	conn, ok := job.conn.(*connectors.ServerConnection)
 	if !ok {
 		return
@@ -432,7 +408,13 @@ func (c *baseClient) prepareConnectAttempt(job connectJob) {
 	if c.dialGate != nil {
 		conn.SetDialGate(c.dialGate)
 		retry.OnTransient = c.dialGate.Down
-		retry.OnEstablished = c.dialGate.Up
+		gate := c.dialGate
+		retry.OnEstablished = func() {
+			gate.Up()
+			if sessionUp != nil {
+				sessionUp()
+			}
+		}
 	}
 	conn.SetConnectRetry(retry)
 }

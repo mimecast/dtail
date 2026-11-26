@@ -1,8 +1,6 @@
 # dserver scheduled and continuous jobs
 
-`dserver` runs MapReduce queries on its own, as a client of itself or of
-other dservers, and writes CSV outfiles. Jobs are arrays in the `Server`
-section.
+`dserver` runs MapReduce queries on its own, as a client of itself or of other dservers, and writes CSV outfiles. Jobs are arrays in the `Server` section.
 
 ```json
 "Schedule": [{
@@ -39,47 +37,25 @@ section.
 | `TimeRange` | Schedule only: `[startHour, endHour]`, runs while `start <= hour < end`; `[0, 24]` all day. Empty = never runs. |
 | `RestartOnDayChange` | Continuous only: restart when date placeholders roll over. |
 
-Date placeholders (local time, `YYYYMMDD`): `$today`, `$tomorrow`,
-`$yesterday`, `$yyesterday` (2 days ago), `$yyyesterday` (3 days ago).
+Date placeholders (local time, `YYYYMMDD`): `$today`, `$tomorrow`, `$yesterday`, `$yyesterday` (2 days ago), `$yyyesterday` (3 days ago).
 
 ## How scheduled jobs run
 
-- Checked every minute (first 2 s after start); a job is skipped for its
-  date period once its outfile exists. Outfile and `.query` file are written via `.tmp` and
-  rename, final result only.
-- Due jobs reading the same files of this dserver are grouped in waves
-  and share one read (unless `Server.SharedReadsDisable`).
+- Checked every minute (first 2 s after start); a job is skipped for its date period once its outfile exists. Outfile and `.query` file are written via `.tmp` and rename, final result only.
+- Due jobs reading the same files of this dserver are grouped in waves and share one read (unless `Server.SharedReadsDisable`).
 - Jobs use their own auth, no `known_hosts`, and bypass `Server.Permissions`.
 
 ## Failure semantics
 
-- **Within the TimeRange, any failure writes no outfile** (an older one
-  stays) and the job retries after 1, 2, 4, 8, 16, 32, then every 60
-  minutes: `Job <name> failed and wrote no outfile <path> (failure <n> in a
-  row), it runs again from about <time>`.
-- **Transport failures** (no connection, failed handshake, session cut
-  short, cancelled, missing `journal-v1`, `map: invalid query`, `map:
-  incomplete result`, output overflow, unknown reasons) never write an
-  outfile.
-- **File read failures** (`read: no file to read`, `no permission`,
-  `unable to read file`, `unable to create file reader`, `more files than
-  the server reads`): after the TimeRange ends, **final runs** write the
-  partial result (`Writing partial mapreduce result after the job's
-  TimeRange ended|...`), or the full one if all files are readable by then.
-- 24 h after the TimeRange ended the scheduler gives up (`Giving up job
-  ...`). A dserver restart forgets all failure state.
-- A job whose discovery yields no server fails at creation (`no server to
-  connect to`, WARN `Unable to create job <name>`).
+- **Within the TimeRange, any failure writes no outfile** (an older one stays) and the job retries after 1, 2, 4, 8, 16, 32, then every 60 minutes: `Job <name> failed and wrote no outfile <path> (failure <n> in a row), it runs again from about <time>`.
+- **Transport failures** (no connection, failed handshake, session cut short, cancelled, missing `journal-v1`, `map: invalid query`, `map: incomplete result`, output overflow, unknown reasons) never write an outfile.
+- **File read failures** (`read: no file to read`, `no permission`, `unable to read file`, `unable to create file reader`, `more files than the server reads`): after the TimeRange ends, **final runs** write the partial result (`Writing partial mapreduce result after the job's TimeRange ended|...`), or the full one if all files are readable by then.
+- 24 h after the TimeRange ended the scheduler gives up (`Giving up job ...`). A dserver restart forgets all failure state.
+- A job whose discovery yields no server fails at creation (`no server to connect to`, WARN `Unable to create job <name>`).
 
 ## Continuous jobs
 
-Follow their files from the end, non-cumulative: every query interval
-writes that interval's rows (to append, set `"Outfile": "append
-path.csv"`, as the scheduler builds `<Query> outfile <Outfile>`). `RestartOnDayChange`
-restarts at midnight so date placeholders roll over. They write their
-results whatever the exit status and restart a minute after exiting,
-without backoff. A job that cannot even be created (bad query, no server)
-writes no outfile and logs `Unable to create job <name>` every minute.
+Follow their files from the end, non-cumulative: every query interval writes that interval's rows (to append, set `"Outfile": "append path.csv"`, as the scheduler builds `<Query> outfile <Outfile>`). `RestartOnDayChange` restarts at midnight so date placeholders roll over. They write their results whatever the exit status and restart a minute after exiting, without backoff. A job that cannot even be created (bad query, no server) writes no outfile and logs `Unable to create job <name>` every minute.
 
 ## Checking jobs
 

@@ -19,7 +19,7 @@
 | Unknown-host question blocks a script | Fresh `known_hosts` | `--trustAllHosts` only if the user accepts it. |
 | `no handshake within 30s` | Host accepts TCP but SSH stalls, or a touch-to-sign key waits | Check the host; confirm the key promptly or raise `Common.SSHHandshakeTimeoutMs`. |
 | Auth fails though `ssh` works | Wrong user/key; server reads another `authorized_keys` or key cache | `--user`, `--auth-key-path`, check `Server.AuthorizedKeysPath`/key cache on the server. |
-| `unsupported DTail server: not a protocol 5 server` | dserver older than the client | Upgrade dserver. |
+| `unsupported DTail server: not a protocol 5.0 server` | dserver older than the client | Upgrade dserver. |
 | `dcat` hangs after a version mismatch error | Client older than dserver | Upgrade the client. |
 | Journal target rejected (`journal-v1`) | Server not Linux, or no `journalctl` on its `PATH` | Read files instead, or fix the server. |
 | `read: unable to read file` on `journal:x` | Unit name without type, glob, slice or template | Use a literal unit with type, e.g. `journal:sshd.service`. |
@@ -34,6 +34,4 @@
 | `.zst` file unreadable | Build without zstd (`DTAIL_NO_ZSTD=yes`) | Use a build with zstd. |
 | `dtailhealth` says WARNING | No `--server` given: serverless check | Pass `--server HOST:PORT`. |
 
-When diagnosing, reproduce on one host with a narrow file first, read the
-client log (`~/log/YYYYMMDD.log`) and the dserver log (its `LogDir`, default
-`log/` under its working directory, or the systemd journal).
+When diagnosing, reproduce on one host with a narrow file first, read the client log (`~/log/YYYYMMDD.log`) and the dserver log (its `LogDir`, default `log/` under its working directory, or the systemd journal).

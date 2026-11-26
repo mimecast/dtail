@@ -24,7 +24,7 @@ const (
 )
 
 // aggregationTable lists every aggregation of a select field (e.g. the sum of
-// sum(foo)) with its operation, in the order of doc/querylanguage.md. The
+// sum(foo)) with its operation, in the order of docs/querylanguage.md. The
 // parser (parseAggregateOperation) and AggregationNames, which the
 // interactive query completer reads, share this one table so that they
 // cannot drift apart. It is only read while a query is parsed.
@@ -80,7 +80,7 @@ func (sc selectCondition) String() string {
 // wire key as that aggregation. Such a query is rejected instead, by the
 // client before it connects and by dserver (which also rejects clients of
 // another protocol version), so it never produces wrong numbers (see
-// doc/querylanguage.md).
+// docs/querylanguage.md).
 func makeSelectConditions(tokens []token) ([]selectCondition, error) {
 	var sel []selectCondition
 	seen := make(map[string]selectCondition, len(tokens))

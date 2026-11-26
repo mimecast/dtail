@@ -1,138 +1,59 @@
-# Auth-Key Fast Reconnect: Design and Implementation
+# Auth-key fast reconnect
 
-Developer notes. The user guide (what it is, flags, configuration, security)
-is [doc/auth-key-fast-reconnect.md](../../doc/auth-key-fast-reconnect.md).
+Auth-key fast reconnect avoids a YubiKey (or other agent) touch on every connection. After a normal login, the client registers a local public key with dserver, and later connections authenticate with that key from dserver's memory. This note covers the design and the code; the user guide (flags, configuration, security) is [auth-key-fast-reconnect.md](../auth-key-fast-reconnect.md).
 
-## Design principles
+Code:
 
-1. **Transparent fallback.** The client offers its keys through a single
-   `gossh.PublicKeys` auth method whose signers are ordered so the local key
-   is tried first. If the fast key is rejected, the SSH library continues
-   with the next signers (configured fallback keys, then the agent/YubiKey)
-   without any user interaction.
-2. **Server keys are ephemeral.** The in-memory store is lost on server
-   restart. No file I/O, no persistence.
-3. **Trust chain preserved.** An auth key can only be registered over a
-   session that was already authenticated the normal way.
-4. **Minimal protocol addition.** A single `AUTHKEY <base64-pubkey>` command
-   over the existing SSH session text protocol.
+- `internal/authkey/authkeystore.go`: the server's in-memory key store.
+- `internal/ssh/server/publickeycallback.go`: the server's SSH public key check.
+- `internal/handlers/serverhandler.go`: the `AUTHKEY` command (`handleAuthKeyCommand`).
+- `internal/ssh/client/authmethods.go`: the client's signer order.
+- `internal/clients/connectors/serverconnection.go`: the client's registration.
 
-## Overview
+## Design
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ DTail Client                                            │
-│                                                         │
-│  One gossh.PublicKeys auth method, signers tried in     │
-│  order:                                                 │
-│    1. Auth-key path (default ~/.ssh/id_rsa)  ← FAST     │
-│    2. Config fallback paths                             │
-│    3. SSH agent (YubiKey)                               │
-│    4. Further default key paths                         │
-│                                                         │
-│  After the session is established (and before the       │
-│  DTail commands are dispatched):                        │
-│    → reads <authKeyPath>.pub                            │
-│    → sends AUTHKEY <base64-pubkey> to server            │
-└────────────────────────┬────────────────────────────────┘
-                         │ SSH
-┌────────────────────────▼────────────────────────────────┐
-│ DTail Server (dserver)                                  │
-│                                                         │
-│  PublicKeyCallback:                                     │
-│    1. Check in-memory authkeystore  ← FAST (only when   │
-│       AuthKeyEnabled is set)                            │
-│    2. Check authorized_keys        ← existing path      │
-│                                                         │
-│  AUTHKEY command handler (only inside an authenticated  │
-│  session):                                              │
-│    → authkey.Store.Add(user, pubkey)                    │
-│    → responds AUTHKEY OK / AUTHKEY ERR <reason>         │
-│                                                         │
-│  authkey.Store (in-memory only):                        │
-│    map[username] → []PublicKey (with TTL, max per user) │
-└─────────────────────────────────────────────────────────┘
-```
+- One auth method. The client offers all its keys through a single `gossh.PublicKeys` auth method, with the local auth key first. If the server rejects it, the SSH library moves on to the next signers (fallback keys, then the agent or YubiKey) without user interaction.
+- The server keeps registered keys in memory only. They are lost when dserver restarts; nothing is written to disk.
+- A key can only be registered over an authenticated session. That includes a session that logged in with a cached key (`handleAuthKeyCommand` in `internal/handlers/serverhandler.go` does not check how the session authenticated), and every connection registers again. So a cached key that connects at least once per TTL stays valid until dserver restarts.
+- The protocol addition is one command, `AUTHKEY <base64-pubkey>`, sent over the existing session.
 
-## Sequences
+## How a connection goes
 
-### First connection (slow path, YubiKey)
+First connection (slow path):
 
-1. The client collects signers: the key at `--auth-key-path` (default
-   `~/.ssh/id_rsa`) first, then configured fallback paths, then the SSH
-   agent, then the remaining default key paths, all in one
-   `gossh.PublicKeys` auth method.
-2. The SSH handshake begins; the server's `PublicKeyCallback` is called with
-   the local key.
-3. The server checks the in-memory auth-key store: not found.
-4. The server checks `authorized_keys` (or the per-user authorized-keys
-   cache): not found, this key is not in there.
-5. The server rejects the key; the SSH library tries the next signers, which
-   reach the SSH agent (YubiKey).
-6. The YubiKey signs the challenge; the server finds the YubiKey public key
-   in `authorized_keys` and the authentication succeeds.
-7. Once the session is established, and before any DTail command is
-   dispatched, the client reads `<authKeyPath>.pub` and sends
-   `AUTHKEY <base64-pubkey>`.
-8. The server's handler parses the command, calls
-   `authkey.Store.Add(user, pubkey)` and answers `AUTHKEY OK`.
+1. The client collects its signers in one `gossh.PublicKeys` auth method: the key at `--auth-key-path` (default `~/.ssh/id_rsa`), then configured fallback paths, then the SSH agent, then the remaining default key paths.
+2. The server's `PublicKeyCallback` gets the local key. It is neither in the in-memory store nor in `authorized_keys` (or the per-user authorized keys cache), so the server rejects it.
+3. The SSH library tries the next signers and reaches the agent. The YubiKey signs, the server finds that key in `authorized_keys`, and authentication succeeds.
+4. Once the session is up, and before any DTail command is dispatched, the client reads `<authKeyPath>.pub` and sends `AUTHKEY <base64-pubkey>`.
+5. The server calls `authkey.Store.Add(user, pubkey)` and answers `AUTHKEY OK`.
 
-The registration is sent on every connection (unless the feature is
-disabled). Re-registering a known key is idempotent: the server drops the old
-entry and adds the key again with a fresh TTL.
+Later connections (fast path): the client offers the same signers, local key first. `PublicKeyCallback` finds the key in the store and authentication succeeds at once, with no YubiKey touch.
 
-### Subsequent connections (fast path, no YubiKey)
+After a dserver restart or once the key expired, the local key is rejected, the agent key succeeds as on the first connection, and the client registers the local key again.
 
-1. The client offers the same signers, local key first.
-2. The server's `PublicKeyCallback` finds the key in the in-memory store and
-   the authentication succeeds at once.
-3. No YubiKey touch is needed.
+The client sends `AUTHKEY` on every connection unless the feature is disabled. Registering a known key again replaces the old entry with a fresh TTL.
 
-### Fallback (server restarted, key expired)
+## Server
 
-1. The client offers the local key; the store is empty or the entry expired,
-   so the key is rejected.
-2. The client's auth method continues with the next signer; the YubiKey
-   authentication succeeds.
-3. The client registers the local public key again with `AUTHKEY`, so the
-   next connection is fast again.
+### Key store
 
-## Components
+`authkey.Store` is a thread-safe per-user cache of SSH public keys: a `map[string][]authKeyEntry` guarded by a mutex, with one entry per key holding the `gossh.PublicKey` and its registration time. Each dserver has exactly one store; there is no package-level singleton.
 
-### Server: in-memory store (`internal/authkey/authkeystore.go`)
+- `Add(user, pubKey)` removes an existing entry for the same key and adds the key with a fresh TTL. Beyond the per-user limit, the oldest entries are dropped.
+- `Has(user, pubKey)` is true only for a key that has not expired.
+- `Remove(user, pubKey)` deletes one key.
+- Expiry is lazy: `Add`, `Has` and `Remove` first prune the user's expired entries. There is no background reaper.
+- A TTL or per-user limit of 0 or less means the default: 24 h and 5 keys.
 
-`authkey.Store` is a thread-safe, per-user cache of SSH public keys: a
-`map[string][]authKeyEntry` guarded by a mutex, one entry per registered key
-with its `gossh.PublicKey` and registration time. Each `dserver` instance
-owns exactly one store; there is no package-level singleton and no disk
-persistence.
+### Public key callback
 
-* `Add(user, pubKey)` removes a duplicate entry of the same key and adds the
-  key with a fresh TTL. Beyond the per-user limit the oldest entries are
-  dropped.
-* `Has(user, pubKey)` is true only for a key that has not expired.
-* `Remove(user, pubKey)` deletes one key.
-* Expiry is lazy: `Add`, `Has` and `Remove` prune the user's expired entries
-  first. There is no background reaper.
-* A TTL or per-user limit of 0 or less uses the default (24 h, 5 keys).
+`NewPublicKeyCallback` connects the store to the SSH handshake. The callback first refuses invalid user names and the password-only users (`DTAIL-HEALTH`, `DTAIL-SCHEDULE`, `DTAIL-CONTINUOUS`).
 
-### Server: PublicKeyCallback (`internal/ssh/server/publickeycallback.go`)
+With `AuthKeyEnabled`, it then checks the in-memory store; a hit authorizes the connection at once and logs `Authorized by in-memory auth key store`. A miss falls through to the file-based check, which reads the configured `AuthorizedKeysPath`, else the per-user cache `<CacheDir>/<user>.authorized_keys`, else `~/.ssh/authorized_keys`. With the feature disabled, only the file-based check runs.
 
-`NewPublicKeyCallback` wires the store into the SSH handshake. The callback
-refuses invalid user names and the password-only users (`DTAIL-HEALTH`,
-`DTAIL-SCHEDULE`, `DTAIL-CONTINUOUS`) first.
+### `AUTHKEY` command
 
-With `AuthKeyEnabled` it then
-checks the in-memory store; a hit authorizes the connection at once
-(`Authorized by in-memory auth key store`). A miss falls through to the
-file-based check: the configured `AuthorizedKeysPath`, else the per-user
-cache `<CacheDir>/<user>.authorized_keys`, else `~/.ssh/authorized_keys`.
-With the feature disabled only that file-based check runs.
-
-### Server: AUTHKEY command handler (`internal/handlers/serverhandler.go`)
-
-`handleAuthKeyCommand` accepts `AUTHKEY <base64-pubkey>` only within an
-authenticated session and answers `AUTHKEY OK` or `AUTHKEY ERR <reason>`:
+`handleAuthKeyCommand` runs inside an authenticated session, like every command. It answers `AUTHKEY OK` or `AUTHKEY ERR <reason>`:
 
 | Reason | Cause |
 | --- | --- |
@@ -140,70 +61,39 @@ authenticated session and answers `AUTHKEY OK` or `AUTHKEY ERR <reason>`:
 | `unsupported user` | The session user is a password-only user. |
 | `missing public key` | No key was sent. |
 | `invalid base64` | The payload does not decode. |
-| `invalid public key` | The decoded blob is no SSH public key. |
-| `internal key store unavailable` | The server has no store wired up. |
+| `invalid public key` | The decoded blob is not an SSH public key. |
+| `internal key store unavailable` | The server has no store. |
 
-Both replies are marked control frames (see
-[wire_framing.md](./wire_framing.md)), so a payload line reading
-`AUTHKEY OK` is never taken for one.
+Both replies are marked control frames (see [wire_framing.md](./wire_framing.md)), so a log line reading `AUTHKEY OK` is never mistaken for one.
 
-### Client: signer order (`internal/ssh/client/authmethods.go`)
+## Client
 
-The client uses one `gossh.AuthMethod`, `gossh.PublicKeys(signers...)`
-(`collectKnownHostsSigners`), with the signers in this order:
+### Signer order
 
-1. the auth-key path (`--auth-key-path`, default `~/.ssh/id_rsa`),
-2. further configured fallback key paths; they come before the agent so that
-   an agent with many keys can not use up the server's authentication
-   attempts before a known-good key is tried,
-3. all SSH agent keys, or the one chosen with `--agentKeyIndex` (a YubiKey is
-   typically exposed here),
-4. the default key paths `~/.ssh/id_rsa`, `~/.ssh/id_dsa`, `~/.ssh/id_ecdsa`
-   and `~/.ssh/id_ed25519`.
+The client uses one auth method, `gossh.PublicKeys(signers...)`, built by `collectKnownHostsSigners`. The signers come in this order:
 
-Duplicate keys are offered once. As all signers are in one auth method, Go's
-SSH client moves to the next signer when one is rejected: that is the
-transparent fallback.
+1. the auth key path (`--auth-key-path`, default `~/.ssh/id_rsa`);
+2. configured fallback key paths. They come before the agent because an agent with many keys could use up the server's authentication attempts before a known-good key is tried;
+3. all SSH agent keys, or only the one chosen with `--agentKeyIndex` (a YubiKey usually shows up here);
+4. the default key paths `~/.ssh/id_rsa`, `~/.ssh/id_dsa`, `~/.ssh/id_ecdsa` and `~/.ssh/id_ed25519`.
 
-### Client: registration (`internal/clients/connectors/serverconnection.go`)
+A key found twice (same public key) is offered once. Because all signers belong to one auth method, Go's SSH client moves on to the next signer when one is rejected; that is the fallback.
 
-`registerAuthKey` runs on every connection once the SSH session is up and
-before the DTail commands are dispatched, unless the feature is disabled.
-`sendAuthKeyRegistrationCommand` reads `<authKeyPath>.pub`, takes the base64
-key blob of its first line that is neither blank nor a `#` comment and sends
-`AUTHKEY <base64>`.
+### Registration
 
-The client handler consumes the reply and never prints it
-(`internal/clients/handlers/basehandler.go`): `AUTHKEY OK` is logged at
-DEBUG, `AUTHKEY ERR <reason>` as the WARN `AUTHKEY registration failed`.
-Registration is best effort; a failure does not affect the session. A
-missing, unreadable or invalid `.pub` file, or an auth-key path that could
-not be resolved at all, is logged at DEBUG and skipped.
+`ServerConnection.registerAuthKey` runs on every connection once the SSH session is up and before the DTail commands are dispatched, unless the feature is disabled. `sendAuthKeyRegistrationCommand` reads `<authKeyPath>.pub`, takes the base64 key blob from its first line that is neither blank nor a `#` comment, and sends `AUTHKEY <base64>`.
 
-### Configuration plumbing
+The client handler consumes the reply and never prints it (`internal/clients/handlers/basehandler.go`). `AUTHKEY OK` is logged at DEBUG, `AUTHKEY ERR <reason>` as the warning `AUTHKEY registration failed`. Registration is best effort; a failure does not affect the session. A missing, unreadable or invalid `.pub` file, or an auth key path that could not be resolved, is logged at DEBUG and skipped.
 
-* Server keys: `internal/config/server.go` (`AuthKeyEnabled`,
-  `AuthKeyTTLSeconds`, `AuthKeyMaxPerUser`).
-* Client flags: `internal/cli/authkeyflags.go` (`--auth-key-path`, the
-  deprecated `--key`) and `internal/cli/client.go` (`--no-auth-key`).
-* Client keys: `internal/config/client.go` (`AuthKeyPath`, `AuthKeyDisable`;
-  `defaultAuthKeyPath` builds `<home>/.ssh/id_rsa`).
-* Environment and precedence: `internal/config/initializer.go`
-  (`resolveSSHKeyPath`, `setupConfig`).
+### Configuration
 
-### dtailhealth
+- Server settings: `internal/config/server.go` (`AuthKeyEnabled`, `AuthKeyTTLSeconds`, `AuthKeyMaxPerUser`).
+- Client flags: `internal/cli/authkeyflags.go` (`--auth-key-path`, and the deprecated `--key`) and `internal/cli/client.go` (`--no-auth-key`).
+- Client settings: `internal/config/client.go` (`AuthKeyPath`, `AuthKeyDisable`; `defaultAuthKeyPath` builds `<home>/.ssh/id_rsa`).
+- Environment variables and precedence: `internal/config/initializer.go` (`resolveSSHKeyPath`, `setupConfig`).
 
-`dtailhealth` never registers an auth key (`clients.NewHealthClient` sets
-`NoAuthKey`): the health user authenticates by password and `dserver` refuses
-keys for it. It still accepts `--no-auth-key`, without effect, and has no
-`--auth-key-path` flag (`cmd/dtailhealth/main.go`).
+## dtailhealth
 
-History: older `dtailhealth` binaries sent `AUTHKEY` before their health
-command whenever the auth key's `.pub` file existed. The health handler took
-that for an unknown command and ended the session, so a healthy server was
-reported CRITICAL unless `--no-auth-key` was given.
+`dtailhealth` never registers an auth key: `clients.NewHealthClient` sets `NoAuthKey`. The health user authenticates by password, and dserver refuses keys for it. `dtailhealth` still accepts `--no-auth-key`, which has no effect, and has no `--auth-key-path` flag (`cmd/dtailhealth/main.go`).
 
-Both sides are fixed and
-either is enough: a current `dtailhealth` works against an older protocol 5
-`dserver`, and a current `dserver` ignores `AUTHKEY` in health sessions (no
-reply, no registration, `HealthHandler.ignoreAuthKey`).
+Older `dtailhealth` binaries sent `AUTHKEY` before their health command whenever the auth key's `.pub` file existed. The health handler treated it as an unknown command and ended the session, so a healthy server was reported CRITICAL unless `--no-auth-key` was given. Both sides are now fixed, and either fix is enough: a current `dtailhealth` works against an older protocol 5 dserver, and a current dserver ignores `AUTHKEY` in health sessions (no reply, no registration, `HealthHandler.ignoreAuthKey`).

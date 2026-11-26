@@ -93,7 +93,7 @@ func BindCommonClientFlags(fs *flag.FlagSet, args *config.Args) *ClientRunner {
 		"Also trust hosts whose key differs from the one in known_hosts and replace their entries (refused otherwise)")
 	fs.BoolVar(&runner.displayVersion, "version", false, "Display version")
 	fs.IntVar(&args.ConnectionsPerCPU, "cpc", config.DefaultConnectionsPerCPU,
-		"How many connections established per CPU core concurrently")
+		"How many connections are dialled per CPU core concurrently (does not cap established sessions)")
 	fs.IntVar(&args.SSHAgentKeyIndex, "agentKeyIndex", -1, "SSH agent key index to use (-1 for all keys)")
 	fs.IntVar(&args.SSHPort, "port", config.DefaultSSHPort, "SSH server port")
 	fs.StringVar(&args.ConfigFile, "cfg", "", "Config file path")

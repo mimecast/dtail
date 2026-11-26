@@ -357,7 +357,7 @@ func TestHandleInteractiveLineReloadResumesFirst(t *testing.T) {
 
 // TestHandleInteractiveLineRejectedKeepsPause checks that a command rejected
 // while explicitly paused is answered with its error and leaves the output
-// paused (doc/interactive-query.md, "While explicitly paused"), also a
+// paused (docs/interactive-query-reference.md, "While explicitly paused"), also a
 // :reload or :probe line, which resume only once they will run: flag,
 // tokenizer, validation and query errors all keep the pause.
 func TestHandleInteractiveLineRejectedKeepsPause(t *testing.T) {

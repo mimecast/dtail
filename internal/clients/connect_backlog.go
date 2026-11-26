@@ -122,6 +122,85 @@ func (b *connectBacklog) take(ctx context.Context, now func() time.Time) (connec
 	}
 }
 
+// connectAttemptFunc runs one dial of job and, if it came up, its whole
+// session. It calls sessionUp (at most once matters) as soon as the session
+// is established, before the session ends. It returns the status of the
+// attempt and, for a transient dial failure that is to be tried again, the
+// job to put back on the backlog (nil when the remote is done).
+type connectAttemptFunc func(job connectJob, sessionUp func()) (status int, requeue *connectJob)
+
+// runConnectPool works the backlog off with a pool of workers that grows
+// dynamically. It starts dialers workers (at least one, at most the number
+// of remotes). A worker whose session comes up starts a replacement worker
+// right away and leaves the pool once that session ended, so dialers bounds
+// only the remotes being dialled, never the sessions: every remote of the
+// backlog gets its session, however small dialers is. A worker whose dial
+// failed (no session) stays and takes the next job. It returns the highest
+// status of all attempts once every remote is done or ctx ended.
+func runConnectPool(ctx context.Context, backlog *connectBacklog, now func() time.Time,
+	dialers int, attempt connectAttemptFunc) (status int) {
+
+	backlog.mu.Lock()
+	remotes := backlog.remaining
+	backlog.mu.Unlock()
+	if dialers < 1 {
+		dialers = 1
+	}
+	if dialers > remotes {
+		dialers = remotes
+	}
+
+	var wg sync.WaitGroup
+	var mutex sync.Mutex
+	var worker func()
+	// spawn is only called before wg.Wait returns: by the loop below or by
+	// a running worker, whose own wg.Done is still pending.
+	spawn := func() {
+		wg.Add(1)
+		go worker()
+	}
+	worker = func() {
+		defer wg.Done()
+		for {
+			job, ok := backlog.take(ctx, now)
+			if !ok {
+				return
+			}
+			var handedOff sync.Once
+			up := false
+			connStatus, requeue := attempt(job, func() {
+				handedOff.Do(func() {
+					up = true
+					spawn()
+				})
+			})
+			// The session of job ended, so sessionUp can not run anymore and
+			// reading up without a lock is safe (handedOff.Do synchronises).
+			handedOff.Do(func() {})
+
+			if requeue != nil {
+				backlog.push(*requeue)
+			} else {
+				mutex.Lock()
+				if connStatus > status {
+					status = connStatus
+				}
+				mutex.Unlock()
+				backlog.finish()
+			}
+			if up {
+				// The replacement spawned at session up dials for us now.
+				return
+			}
+		}
+	}
+	for range dialers {
+		spawn()
+	}
+	wg.Wait()
+	return status
+}
+
 type lastDialErrorer interface {
 	LastDialError() error
 }

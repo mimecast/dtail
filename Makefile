@@ -58,10 +58,10 @@ test:
 	${GO} test -tags '${GO_TAGS}' -race -shuffle=on -timeout 30m ./...
 todos:
 	@git grep -n -E 'NEXT:|TODO:' -- . || true
-# Re-render the documentation GIFs (doc/*.gif) from doc/tapes/*.tape; needs
+# Re-render the documentation GIFs (docs/images/*.gif) from docs/tapes/*.tape; needs
 # vhs (with ttyd and ffmpeg), gifsicle and ssh-keygen.
 gifs: build
-	./doc/tapes/render.sh
+	./docs/tapes/render.sh
 
 test-integration: clean build
 	${GO} clean -testcache

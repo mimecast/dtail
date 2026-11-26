@@ -55,7 +55,7 @@ type WhereOperator struct {
 }
 
 // whereOperatorTable lists every operator of a where condition with its
-// operation, in the order of doc/querylanguage.md (float operators first).
+// operation, in the order of docs/querylanguage.md (float operators first).
 // The parser (parseWhereOperation) and WhereOperators, which the interactive
 // query completer reads, share this one table so that they cannot drift
 // apart. It is only read while a query is parsed.

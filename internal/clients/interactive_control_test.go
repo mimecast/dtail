@@ -350,7 +350,7 @@ func TestInteractiveHelpTextMatchesMode(t *testing.T) {
 				}
 			}
 			// A path with a space needs quoting, so the generic examples
-			// avoid one (doc/interactive-query.md explains the quoting).
+			// avoid one (docs/interactive-query.md explains the quoting).
 			if strings.Contains(help, "my app") || strings.Contains(help, `\ `) {
 				t.Fatalf("help %q suggests a file path with a space", help)
 			}

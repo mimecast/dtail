@@ -7,7 +7,7 @@ import (
 
 // keywords are the clause keywords of the query language, in lower case. A
 // bareword equal to one of them (ignoring case) starts a new clause, so the
-// clauses can come in any order (see doc/querylanguage.md). The tokenizer
+// clauses can come in any order (see docs/querylanguage.md). The tokenizer
 // (token.isKeyword) and Keywords, which the interactive query completer
 // reads, share this one table so that they cannot drift apart. A new clause
 // needs an entry here and a case in Query.parseTokens.

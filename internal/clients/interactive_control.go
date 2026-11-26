@@ -793,7 +793,7 @@ func (c *baseClient) writeInteractiveHelp(writer io.Writer) error {
 // The examples match the flags parseInteractiveReloadArgs accepts in that
 // mode, so that e.g. dmap or dcat do not suggest a --regex they would reject,
 // and the query examples are valid queries. The --files examples contain no
-// spaces (see doc/interactive-query.md for how to quote such a path). The
+// spaces (see docs/interactive-query.md for how to quote such a path). The
 // commands line names :query and :tail only in the modes that have them,
 // and the examples show switching between following lines and a query in
 // dtail (helpSwitchExamples). The query builder of dmap has a help of its
@@ -812,7 +812,7 @@ func interactiveHelpText(args config.Args) string {
 		"(Tab completes them in a query); :probe probes now.\n"
 	const tail = "Flags not given keep their value; :show prints the current ones. " +
 		"Quote :reload values as in a shell; the query of :query and the regex of :tail are " +
-		"the rest of the line, unquoted (see doc/interactive-query.md)."
+		"the rest of the line, unquoted (see docs/interactive-query.md)."
 	files := [2]string{":reload --files /var/log/a.log,/var/log/b.log", "other files (comma-separated)"}
 	switch {
 	case isInteractiveQueryMode(args):
@@ -1011,7 +1011,7 @@ func parseReloadLine(current config.Args, line string) (config.Args, error) {
 
 // parseInteractiveReloadArgs applies the flags of a `:reload` line to a copy
 // of the current arguments. Which flags exist depends on the mode (see
-// doc/interactive-query.md); on any error the current arguments are returned
+// docs/interactive-query.md); on any error the current arguments are returned
 // unchanged together with the error.
 func parseInteractiveReloadArgs(current config.Args, tokens []string) (config.Args, error) {
 	next := current

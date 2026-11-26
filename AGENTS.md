@@ -45,9 +45,7 @@ make build-pgo
 make pgo
 ```
 
-The three `DTAIL_*` build switches are tested with make's `ifdef`, so any
-non-empty value (also `no`) enables them. The tags apply to every build, test,
-vet and lint target (`GO_TAGS`); `GO_FLAGS` is passed to the binary builds.
+The three `DTAIL_*` build switches are tested with make's `ifdef`, so any non-empty value (also `no`) enables them. The tags apply to every build, test, vet and lint target (`GO_TAGS`); `GO_FLAGS` is passed to the binary builds.
 
 ## Testing & Development
 
@@ -77,7 +75,7 @@ make vet
 # List NEXT:/TODO: markers in the tree
 make todos
 
-# Re-render the documentation GIFs (doc/*.gif) from doc/tapes/*.tape against a
+# Re-render the documentation GIFs (docs/images/*.gif) from docs/tapes/*.tape against a
 # demo fleet of six local dservers (needs vhs with ttyd and ffmpeg, gifsicle)
 make gifs
 
@@ -118,11 +116,7 @@ make benchmark-upstream         # Paired end-to-end scenarios; run only on an id
 make drop-caches
 ```
 
-The benchmark targets build first and run `dtail-tools benchmark`, a wrapper
-around `go test -bench ./benchmarks`: `-mode run|baseline|compare|list|clean`,
-`-quick` (`-bench=BenchmarkQuick`), `-memory` (`-benchmem`), `-iterations 3x`
-(`-benchtime`, used by `benchmark-full`), `-tag NAME`, `-baseline FILE`,
-`-output FILE`, `-verbose`, `-dir` (baselines, default `benchmarks/baselines`).
+The benchmark targets build first and run `dtail-tools benchmark`, a wrapper around `go test -bench ./benchmarks`: `-mode run|baseline|compare|list|clean`, `-quick` (`-bench=BenchmarkQuick`), `-memory` (`-benchmem`), `-iterations 3x` (`-benchtime`, used by `benchmark-full`), `-tag NAME`, `-baseline FILE`, `-output FILE`, `-verbose`, `-dir` (baselines, default `benchmarks/baselines`).
 
 ## Profile-Guided Optimization (PGO)
 
@@ -188,10 +182,7 @@ make profile-help
 
 ## Topic Notes (read before changing that area)
 
-AGENTS.md holds only what every task needs. The details of each area are in
-`docs/agents/`: read the file of the area you change before changing it, and
-update it in the same change. Sections named in quotes inside those files
-(see "Wire Framing") are the topics of this table.
+AGENTS.md holds only what every task needs. The details of each area are in `docs/agents/`: read the file of the area you change before changing it, and update it in the same change. Sections named in quotes inside those files (see "Wire Framing") are the topics of this table.
 
 | Topic | File | Read it when you touch |
 | --- | --- | --- |
@@ -217,9 +208,7 @@ update it in the same change. Sections named in quotes inside those files
 | PGO and profiling notes | [pgo-profiling.md](docs/agents/pgo-profiling.md) | `dtail-tools pgo`/`profile`, their flags and limits |
 | Test execution details | [testing.md](docs/agents/testing.md) | integration test mode, the interactive PTY harness |
 
-Design documents for developers are in `docs/dev/` (`probe.md`,
-`wire_framing.md`, `read_progress.md`, `profiling.md`); user documentation is
-in `doc/`.
+Design documents for developers are in `docs/dev/` (`probe.md`, `wire_framing.md`, `read_progress.md`, `profiling.md`); user documentation is in `docs/` (top level).
 
 ## Architecture & Code Organization
 
@@ -280,13 +269,8 @@ in `doc/`.
 
 ## Configuration Files
 
-- Config file: `--cfg PATH` (every binary; `--cfg none` loads none). Without
-  `--cfg`, the first of `~/.config/dtail/dtail.conf` and `~/.dtail.conf` that
-  exists is read (not merged; `config.initializer.parseConfig`). There is no
-  `./dtail.json` lookup: dserver reads `/etc/dserver/dtail.json` only because
-  the example systemd unit passes `-cfg /etc/dserver/dtail.json`
-- Example configs: `/examples/` (`dtail.json.example`, the JSON schema
-  `dtail.schema.json`, systemd units and helper scripts)
+- Config file: `--cfg PATH` (`dserver` and the clients `dtail`, `dcat`, `dgrep`, `dmap`; not `dtailhealth` or `dtail-tools`; `--cfg none` loads none). Without `--cfg`, the first of `~/.config/dtail/dtail.conf` and `~/.dtail.conf` that exists is read (not merged; `config.initializer.parseConfig`). There is no `./dtail.json` lookup: dserver reads `/etc/dserver/dtail.json` only because the example systemd unit passes `-cfg /etc/dserver/dtail.json`
+- Example configs: `/examples/` (`dtail.json.example`, the JSON schema `dtail.schema.json`, systemd units and helper scripts)
 - Docker configs: `/docker/`
 
 ## Common Development Tasks
@@ -305,20 +289,5 @@ When working with MapReduce:
 1. Query parsing in `/internal/mapr/` (query.go, token.go, whereclause.go, wherecondition.go, selectcondition.go, groupset.go, etc.)
 2. In-process aggregation in `/internal/mapr/aggregate/`
 3. Log format parsing in `/internal/mapr/logformat/`
-4. Log format probes (`logformat.Probe`, `ProbeWithParser`, the optional `Prober`, `Names`, `KnownVariables`) in `/internal/mapr/logformat/probe.go`; see "Custom probes" in `doc/logformats.md`
-5. The language vocabulary is table-driven: clause keywords (`keywords`,
-   `mapr.Keywords`), aggregations (`aggregationTable`,
-   `mapr.AggregationNames`), where operators (`whereOperatorTable`,
-   `mapr.WhereOperators`, with a numeric/string kind) and set functions
-   (`funcs.functionTable`, `funcs.Names`). The parser and the exported
-   accessors (for query completion) read the same tables, resolved at parse
-   time only; add a new word to its table, not to a switch. The table
-   only names words: a new spelling of an existing operation (e.g. `=<`)
-   needs nothing else, and a set function brings its implementation in its
-   table entry, but new behaviour still needs code beyond the table: a
-   clause keyword its clause in the parser (`query.go`), a where operator
-   its `QueryOperation` evaluated in `whereCondition.floatClause` or
-   `stringClause`, and an aggregation its `AggregateOperation` handled in
-   `AggregateSet.Aggregate` and `fieldMergerFor` (`aggregateset.go`) and in
-   the result rendering (`GroupSet.resultSelect`, `groupset.go`).
-   `TestVocabularyMatchesDoc` fails when `doc/querylanguage.md` differs.
+4. Log format probes (`logformat.Probe`, `ProbeWithParser`, the optional `Prober`, `Names`, `KnownVariables`) in `/internal/mapr/logformat/probe.go`; see "Custom probes" in `docs/logformats.md`
+5. The language vocabulary is table-driven: clause keywords (`keywords`, `mapr.Keywords`), aggregations (`aggregationTable`, `mapr.AggregationNames`), where operators (`whereOperatorTable`, `mapr.WhereOperators`, with a numeric/string kind) and set functions (`funcs.functionTable`, `funcs.Names`). The parser and the exported accessors (for query completion) read the same tables, resolved at parse time only; add a new word to its table, not to a switch. The table only names words: a new spelling of an existing operation (e.g. `=<`) needs nothing else, and a set function brings its implementation in its table entry, but new behaviour still needs code beyond the table: a clause keyword its clause in the parser (`query.go`), a where operator its `QueryOperation` evaluated in `whereCondition.floatClause` or `stringClause`, and an aggregation its `AggregateOperation` handled in `AggregateSet.Aggregate` and `fieldMergerFor` (`aggregateset.go`) and in the result rendering (`GroupSet.resultSelect`, `groupset.go`). `TestVocabularyMatchesDoc` fails when `docs/querylanguage.md` differs.

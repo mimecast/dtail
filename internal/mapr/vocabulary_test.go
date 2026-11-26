@@ -227,10 +227,10 @@ func TestVocabularyReturnsCopies(t *testing.T) {
 	}
 }
 
-// TestVocabularyMatchesDoc keeps the grammar of doc/querylanguage.md in step
+// TestVocabularyMatchesDoc keeps the grammar of docs/querylanguage.md in step
 // with the parser's tables.
 func TestVocabularyMatchesDoc(t *testing.T) {
-	data, err := os.ReadFile("../../doc/querylanguage.md")
+	data, err := os.ReadFile("../../docs/querylanguage.md")
 	if err != nil {
 		t.Fatalf("read query language doc: %v", err)
 	}

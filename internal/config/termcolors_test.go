@@ -147,7 +147,7 @@ func TestParseConfigAcceptsLegacyValues(t *testing.T) {
 
 // TestReleasedExampleConfigLoads decodes the example config shipped with
 // v4.2.0 through v4.3.4 (testdata copy of `git show v4.3.4:examples/dtail.json.example`),
-// which doc/installation.md told users to install as /etc/dserver/dtail.json.
+// which docs/installation.md told users to install as /etc/dserver/dtail.json.
 // Its prefixed names ("AttrDim", "BgCyan", "FgBlack") must load without a
 // warning and yield the palette they name, which is the built-in default.
 func TestReleasedExampleConfigLoads(t *testing.T) {

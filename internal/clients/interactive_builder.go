@@ -369,7 +369,7 @@ func builderHelpText() string {
 		[2]string{":quit", "leave without running a query"}) +
 		"The query is not quoted. Once it parses, dmap runs it as with --query and exits; started with " +
 		"--interactive-query the session stays open and :query replaces the query " +
-		"(see doc/interactive-query.md)."
+		"(see docs/interactive-query.md)."
 }
 
 // completeBuilderQuery completes the word at the end of before, the line

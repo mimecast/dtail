@@ -1,7 +1,6 @@
 # Client flags
 
-Flags take one or two dashes (`-files` = `--files`). Check a deployed
-binary with `-h` and `--version` if it may be older.
+Flags take one or two dashes (`-files` = `--files`). Check a deployed binary with `-h` and `--version` if it may be older.
 
 ## Per command
 
@@ -35,38 +34,26 @@ binary with `-h` and `--version` if it may be older.
 ## Filter semantics (dgrep, dtail)
 
 - Go `regexp` syntax. `--grep` wins over `--regex` when non-empty.
-- The default `.` matches non-empty lines; `.*` matches every line,
-  empty ones included. `dgrep --regex ''` is invalid.
+- The default `.` matches non-empty lines; `.*` matches every line, empty ones included. `dgrep --regex ''` is invalid.
 - `--invert` prints non-matching lines (with `.` only empty lines remain).
-- `--before`/`--after` add context lines; `--max N` stops a file's read
-  after N matching lines (per file and server, not fleet-wide).
+- `--before`/`--after` add context lines; `--max N` stops a file's read after N matching lines (per file and server, not fleet-wide).
 
 ## Time bounds
 
-- `--timeout N` (`dtail`, `dmap`; default 0 = none): seconds a server
-  collects data before it disconnects; for `dtail` that also ends the run.
-- `--shutdownAfter N` (`dtail`): ends the whole client run after N seconds.
-  The way for an agent to bound a follow.
+- `--timeout N` (`dtail`, `dmap`; default 0 = none): seconds a server collects data before it disconnects; for `dtail` that also ends the run.
+- `--shutdownAfter N` (`dtail`): ends the whole client run after N seconds. The way for an agent to bound a follow.
 
 ## Query-driven dtail
 
-`dtail --query` aggregates followed lines with the MapReduce language; the
-query's `from` table chooses the input, so `--regex`/`--grep` are ignored
-and `--invert` too (`WARN: Ignoring --invert: ...`).
+`dtail --query` aggregates followed lines with the MapReduce language; the query's `from` table chooses the input, so `--regex`/`--grep` are ignored and `--invert` too (`WARN: Ignoring --invert: ...`).
 
 ## Positional arguments
 
-`dmap` and `dtail` take a positional query only when it contains `select `;
-every other positional argument (all of them for `dcat`/`dgrep`) is a file. An interactive `dtail` keeps `--before`, `--after`
-and `--max` for following lines and leaves them out of the query.
+`dmap` and `dtail` take a positional query only when it contains `select `; every other positional argument (all of them for `dcat`/`dgrep`) is a file. An interactive `dtail` keeps `--before`, `--after` and `--max` for following lines and leaves them out of the query.
 
 ## Interactive defaults
 
-- `dtail` is interactive by default when stdin and stdout are a terminal
-  and the control TTY opens; `--no-interactive` turns it off and wins over
-  `--interactive-query`. Pipes, cron and scripts are not interactive by
-  default.
-- `dmap` without a query opens the query builder on a terminal; with
-  `--no-interactive` (or no terminal) it exits `1` instead.
+- `dtail` is interactive by default when stdin and stdout are a terminal and the control TTY opens; `--no-interactive` turns it off and wins over `--interactive-query`. Pipes, cron and scripts are not interactive by default.
+- `dmap` without a query opens the query builder on a terminal; with `--no-interactive` (or no terminal) it exits `1` instead.
 - `dcat`/`dgrep` are interactive only with `--interactive-query`.
 - Scheduled and continuous jobs are never interactive.

@@ -136,7 +136,7 @@ type Partial struct {
 	// InQuote tells that the word follows an unclosed double quote.
 	InQuote bool
 	// InBacktick tells that the word follows an opening backtick that is
-	// not closed yet (an escaped field name, see doc/querylanguage.md).
+	// not closed yet (an escaped field name, see docs/querylanguage.md).
 	InBacktick bool
 	// InAggregation tells that the word is the field inside the select
 	// aggregation Aggregation, e.g. fo in "select count(fo".

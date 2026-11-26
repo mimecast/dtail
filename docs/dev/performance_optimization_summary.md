@@ -1,70 +1,50 @@
-# DTail Performance Optimization Summary
+# Early optimization: trace logging and turbo buffering (historical)
 
-> **Historical note:** This is a point-in-time record of a specific optimization
-> effort (trace-logging and buffering fixes) with the measurements taken at that
-> time; the numbers and file paths (e.g. `/internal/server/handlers/turbo_writer.go`,
-> since renamed and moved to `internal/handlers/line_writer.go`) are preserved
-> as-is. The "turbo mode" it compares against a
-> "non-turbo mode" is now the single, default read/output path — there is no mode
-> split any more, and the `DTAIL_TURBOBOOST_DISABLE` toggle has been removed.
+A record of one early optimization round, kept for history. The numbers were measured then and are not current; for current figures run `make benchmark` or see `docs/reports/`. "Turbo mode" below is today's only read path (see [turboboost_optimization.md](turboboost_optimization.md)); the "non-turbo mode" it is compared with, and its `DTAIL_TURBOBOOST_DISABLE` switch, no longer exist.
 
-## Changes Made
+## Changes
 
-### 1. Optimized Trace Logging (`/internal/io/dlog/dlog.go`)
+### Trace logging (`internal/io/dlog/dlog.go`)
 
-**Problem**: The `Trace()` and `Devel()` functions were calling `runtime.Caller(1)` for every invocation, even when trace logging was disabled. This was causing ~497ns overhead per call.
-
-**Solution**: Added early level checks before the expensive `runtime.Caller()` operation:
+`Trace()` and `Devel()` called `runtime.Caller(1)` on every call, even with trace logging off, at about 497 ns per call. Both now return early when the log level is below theirs:
 
 ```go
 func (d *DLog) Trace(args ...interface{}) string {
-    // Early check to avoid expensive runtime.Caller when trace is disabled
     if d.maxLevel < Trace {
         return ""
     }
-    // ... rest of function
+    // ...
 }
 ```
 
-### 2. Improved Buffering in Turbo Mode (`/internal/server/handlers/turbo_writer.go`)
+On per-line hot paths, callers now also check `TraceEnabled()` first, so the arguments are not even boxed.
 
-**Problem**: Turbo mode was forcing immediate flush after every line in serverless mode, defeating the purpose of buffering.
+### Buffering (`internal/server/handlers/turbo_writer.go`, now `internal/handlers/line_writer.go`)
 
-**Solution**: Removed the immediate flush condition for serverless mode, allowing proper buffering:
+In serverless mode the turbo writer flushed after every line. The serverless condition was removed, so it flushes only when the buffer is full:
 
 ```go
-// Changed from:
+// before
 if w.writeBuf.Len() >= w.bufSize || w.serverless {
     return w.flushBuffer()
 }
 
-// To:
+// after
 if w.writeBuf.Len() >= w.bufSize {
     return w.flushBuffer()
 }
 ```
 
-## Performance Results
+## Results at the time
 
-### Before Optimization
-- Turbo mode was **3-5x slower** than non-turbo mode
-- DCat (10MB): 678ms (turbo) vs 210ms (non-turbo)
-- DGrep (10MB): 570ms (turbo) vs 96ms (non-turbo)
+Before, turbo mode was 3 to 6 times slower than non-turbo mode:
 
-### After Optimization
-- Turbo mode is now **2.87x faster** than non-turbo mode
-- DCat (1M lines): 0.66s (turbo) vs 1.89s (non-turbo) - **65% improvement**
-- DCat with colors: 1.69s (turbo) vs 2.24s (non-turbo) - **24% improvement**
+- `dcat`, 10 MB: 678 ms turbo, 210 ms non-turbo.
+- `dgrep`, 10 MB: 570 ms turbo, 96 ms non-turbo.
 
-## Verification
-- ✅ All unit tests pass
-- ✅ All integration tests pass
-- ✅ No functionality regression
-- ✅ Backward compatible
+After, turbo mode was 2.87 times faster:
 
-## Files Modified
-1. `/internal/io/dlog/dlog.go` - Lines 196-216
-2. `/internal/server/handlers/turbo_writer.go` - Lines 104-108
+- `dcat`, 1M lines: 0.66 s turbo, 1.89 s non-turbo.
+- `dcat` with colors: 1.69 s turbo, 2.24 s non-turbo.
 
-## Key Takeaway
-The trace logging overhead was the primary bottleneck, causing DTail to spend more time logging than processing data. By adding simple level checks before expensive operations, we achieved a ~3x performance improvement in turbo mode.
+The trace-logging overhead was the main cost: DTail spent more time preparing log calls it then dropped than processing data.

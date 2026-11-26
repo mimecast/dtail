@@ -1,209 +1,78 @@
-# Profile-Guided Optimization (PGO) Implementation for DTail
+# Profile-Guided Optimization (PGO)
 
-## Overview
-
-This document describes the Profile-Guided Optimization (PGO) implementation for DTail tools. PGO is a compiler optimization technique that uses runtime profiling data to guide optimization decisions, resulting in better performance for real-world usage patterns.
-
-## Implementation Details
-
-### Architecture
-
-The PGO implementation is integrated into the dtail-tools command as a subcommand:
+How to build DTail binaries with Go's profile-guided optimization. To profile `dcat`, `dgrep` and `dmap` and build optimized binaries in `pgo-build/`:
 
 ```bash
-dtail-tools pgo [options] [commands...]
+make pgo-commands COMMANDS='dcat dgrep dmap'
 ```
 
-### Core Components
+`make pgo` does the same for all five commands, but its last step fails for `dtail` and `dserver` (see [Known limits](#known-limits)). The exact commands each step runs are in [pgo_commands_detail.md](pgo_commands_detail.md).
 
-1. **PGO Module** (`internal/tools/pgo/pgo.go`)
-   - Handles the complete PGO workflow
-   - Manages profile generation, merging, and PGO builds
-   - Provides performance comparison
+Normal builds (`make build`) do not use PGO: there is no `default.pgo` in `cmd/*`.
 
-2. **Profiling Integration**
-   - The clients (dcat, dgrep, dmap, dtail) support the `-profile` flag
-   - dserver uses its HTTP pprof endpoint (`--pprof ADDR`) for profiling
-   - dtailhealth is not profiled
-   - Profiles are generated during realistic workloads
+## What `dtail-tools pgo` does
 
-3. **Makefile Integration**
-   - `make pgo` - Complete PGO workflow
-   - `make pgo-quick` - Quick PGO with smaller datasets
-   - `make pgo-generate` - Generate profiles only
-   - `make build-pgo` - Build with existing profiles
-   - `make install-pgo` - Install PGO-optimized binaries
+The code is in `internal/tools/pgo/pgo.go`. For each command it:
 
-### Workflow
+1. Builds a plain binary, `pgo-build/<cmd>-baseline`.
+2. Generates test data (`test.log`, `test.csv` in the profile directory) and runs a workload with the baseline binary `-iterations` times, collecting a CPU profile each time.
+3. Merges the iteration profiles into `pgo-profiles/<cmd>.pprof` with `go tool pprof -proto`.
+4. Builds `pgo-build/<cmd>` with `go build -pgo pgo-profiles/<cmd>.pprof`.
+5. Times baseline against optimized binary on small data and prints the difference.
 
-1. **Build Baseline Binaries**: Standard Go builds without PGO
-2. **Generate Profiles**: Run workloads to collect CPU profiles
-3. **Merge Profiles**: Combine multiple profile iterations
-4. **Build with PGO**: Use profiles to guide optimization
-5. **Compare Performance**: Measure improvement (implemented for dcat, dgrep
-   and dmap only; for dtail and dserver this step fails with `unknown
-   benchmark command`, see `pgo_commands_detail.md`)
+The workloads:
 
-### Profile Generation Details
+- `dcat`, `dgrep`, `dmap`: one serverless run each on the test data, with `-profile`.
+- `dtail`: a follow session against a local `dserver`, on a file that grows during the run, bounded by `-shutdownAfter 6`.
+- `dserver`: CPU profile fetched from its `--pprof` endpoint for 8 seconds while `dcat`, `dgrep` and `dmap` clients keep it busy.
 
-Each command has specific workloads designed to exercise common code paths:
+## Profile checks
 
-- **dcat**: Reading large log files
-- **dgrep**: Pattern matching with various regex patterns
-- **dmap**: MapReduce queries on CSV data
-- **dtail**: Following growing log files with filtering
-- **dserver**: Handling concurrent client connections
+Each profile must exist, be non-empty and contain at least one CPU sample (`verifyProfileNonEmpty`); otherwise the run stops with an error. `mergeProfiles` also fails when every iteration profile is empty. These checks exist because a 0-byte `dtail.pprof` and a zero-sample `dserver.pprof` were once produced and committed without anyone noticing.
 
-### Special Handling
+The two SSH workloads also reject profiles that measure the SSH handshake instead of reading and streaming: `dtail` fails if the client output shows an authentication error, and `dserver` runs one client as an auth probe before the capture and checks the captured profile afterwards (`verifyDServerProfileRepresentative`).
 
-1. **Profile Verification (fail-loud)**: I/O-bound or idle workloads can capture
-   profiles without any CPU samples. Such profiles are worthless for PGO, so
-   every captured profile is verified (`verifyProfileNonEmpty` in
-   `internal/tools/pgo/pgo.go`): a profile that is missing, 0 bytes, or contains
-   zero samples aborts the run with an error. Likewise, `mergeProfiles` fails
-   when *all* iteration profiles of a command are empty instead of silently
-   writing an empty merged file. This is deliberate: a zero-sample dserver
-   capture (an idle server) and a 0-byte dtail capture both slipped through in
-   the past and were committed, leaving the two most important server-mode
-   binaries with no usable PGO despite documented gains. Failing loudly prevents
-   that class of silent empty-profile regression.
+## Make targets
 
-2. **dserver Profiling**: Uses HTTP pprof endpoint instead of command-line flags, allowing profile capture during server operation. The capture window is overlapped with sustained, authenticated client load, and the captured profile is checked to be dominated by streaming/read work rather than SSH-handshake crypto (see `pgo_commands_detail.md`).
+| Target | Runs |
+|---|---|
+| `make pgo` | `dtail-tools pgo` (all five commands) |
+| `make pgo-quick` | `dtail-tools pgo -datasize 100000 -iterations 2` |
+| `make pgo-commands COMMANDS='dcat dgrep'` | `dtail-tools pgo dcat dgrep` |
+| `make pgo-generate` | `dtail-tools pgo -profileonly` (profiles only) |
+| `make build-pgo` | builds `dcat dgrep dmap dtail dserver` into `pgo-build/` from existing `pgo-profiles/*.pprof`, without PGO where a profile is missing |
+| `make install-pgo` | `build-pgo`, then copies the binaries to `$GOPATH/bin`; if that fails, with `sudo` to `/usr/local/bin` |
+| `make pgo-clean` | removes `pgo-profiles/` and `pgo-build/` |
 
-3. **dtail Workload**: Runs a real follow session against a live dserver with a
-   file that keeps growing during the capture (see `pgo_commands_detail.md`)
+`make build-pgo` uses the Makefile's `GO_TAGS`; `dtail-tools pgo` builds without build tags.
 
-## Performance Results
+## `dtail-tools pgo` flags
 
-### Current measured gains (conservative, 100 MiB serverless run)
-
-On a 100 MB serverless run, PGO on top of DTail's default optimized
-read/output path yields workload-dependent and modest improvements:
-- **dgrep**: ~7-8%
-- **dcat**: ~3%
-- **dmap**: within measurement noise
-
-PGO output is byte-identical to non-PGO output.
-
-### Historical point-in-time measurements (superseded)
-
-The figures below were measured at a specific point in time, before the
-channel-less read/output path became the single default path, and conflict
-with the conservative numbers above; they are kept only as a historical record:
-- **dcat**: 3.75-5.40% improvement
-- **dgrep**: Up to 19% improvement (varies by pattern hit rate)
-- **dmap**: Up to 39% improvement for specific queries
-
-### Overall Performance Progression (historical)
-From the original pre-optimization baseline to the build current at the time
-of that measurement (the channel-less read/output path, formerly called
-"turbo", is now the default and only path):
-- **dcat**: 14-21x faster overall
-- **dgrep**: 9-15x faster overall
-- **dmap**: 9-29% faster overall
-
-## Usage Examples
-
-### Generate PGO-Optimized Binaries
-```bash
-# Full PGO workflow
-make pgo
-
-# Quick PGO with smaller datasets
-make pgo-quick
-
-# Generate profiles only
-make pgo-generate
-
-# Build with existing profiles
-make build-pgo
+```
+dtail-tools pgo [flags] [commands...]
 ```
 
-### Using dtail-tools Directly
-```bash
-# Optimize all commands
-dtail-tools pgo
+- `-profiledir DIR`: profiles and test data (default `pgo-profiles`).
+- `-outdir DIR`: binaries (default `pgo-build`).
+- `-datasize N`: lines in `test.log` (default 1000000); `test.csv` gets N/10 rows.
+- `-iterations N`: workload runs per command (default 3).
+- `-profileonly`: stop after the profiles.
+- `-v`, `-verbose`: show build and command output.
 
-# Optimize specific commands
-dtail-tools pgo dcat dgrep
+Without command arguments it runs `dcat dgrep dmap dtail dserver`, in that order, so the serverless profiles are done before the SSH workloads start.
 
-# Verbose mode with custom iterations
-dtail-tools pgo -v -iterations 5
+## Known limits
 
-# Generate profiles only
-dtail-tools pgo -profileonly
-```
+- The timing step knows only `dcat`, `dgrep` and `dmap`. For `dtail` and `dserver` it fails with `unknown benchmark command`, so `make pgo`, `make pgo-quick` and a plain `dtail-tools pgo` end with an error. The profiles and PGO binaries are written before that.
+- Baselines are built only for the commands named. The `dserver` workload runs `dcat-baseline`, `dgrep-baseline` and `dmap-baseline` as load clients, and the `dtail` workload starts `dserver-baseline`. Running `dtail-tools pgo dserver` or `dtail-tools pgo dtail` alone works only if those binaries are already in `pgo-build/` from an earlier run.
+- The SSH workloads use fixed ports: 12222 and `localhost:16060` (pprof) for `dserver`, 12223 for `dtail`.
 
-### Custom PGO Options
-```bash
-# Custom data size
-dtail-tools pgo -datasize 5000000
+## Results
 
-# Custom profile directory
-dtail-tools pgo -profiledir my-profiles
+Measured once on a 100 MB serverless run, PGO on top of the current read path gave about 7-8% for `dgrep`, about 3% for `dcat`, and no change beyond noise for `dmap`. Output was byte-identical to the non-PGO build. Gains depend on how well the workload matches real use.
 
-# Custom output directory
-dtail-tools pgo -outdir my-pgo-build
-```
+## Profiles
 
-## Technical Considerations
+`pgo-profiles/` and `pgo-build/` are in `.gitignore`. Do not commit profiles: they depend on the workload and the architecture. Regenerate them with `make pgo-generate` after larger changes to hot paths, and keep them in an artifact store if a build pipeline needs them.
 
-1. **Profile Quality**: The quality of PGO optimization depends on how representative the profiling workload is of real-world usage.
-
-2. **Binary Size**: PGO-optimized binaries may be slightly larger due to function cloning and inlining decisions.
-
-3. **Build Time**: Building with PGO takes longer than standard builds due to profile processing.
-
-4. **Go Version**: PGO requires Go 1.20 or later.
-
-## Integration with CI/CD
-
-To integrate PGO into your build pipeline:
-
-1. Generate profiles periodically with production-like workloads
-2. Keep profiles in an artifact repository when they must be retained; do not
-   commit them, because they are workload- and architecture-specific
-3. Use `make build-pgo` in your build process
-4. Monitor performance metrics to validate improvements
-
-## Profile Files
-
-Profile files are stored in the `pgo-profiles/` directory:
-- `dcat.pprof` - DCat CPU profile
-- `dgrep.pprof` - DGrep CPU profile
-- `dmap.pprof` - DMap CPU profile
-- `dtail.pprof` - DTail CPU profile (captured from a live follow session; verified non-empty — a 0-byte dtail.pprof is what used to be committed before verification existed)
-- `dserver.pprof` - DServer CPU profile
-
-Every profile is verified to exist, be non-empty, and contain at least one
-CPU sample before the PGO build proceeds; profiles are gitignored and
-regenerated locally with `make pgo` / `make pgo-generate`.
-
-## Troubleshooting
-
-### Empty or Zero-Sample Profiles
-A workload that does not actually exercise the binary under load (e.g. an
-idle server or a failed client run) produces a profile with no CPU samples.
-This is **not** handled silently: the run fails loudly during profile
-verification. Check that the workload drives real work (client load reaches
-the server, the dtail session authenticates and streams), fix the workload,
-and regenerate the profiles.
-
-### Profile Merge Failures
-If profile merging fails, check that:
-- All profile files are valid
-- Go tools are properly installed
-- Sufficient disk space is available
-
-### Performance Not Improving
-If PGO doesn't show improvement:
-- Ensure profiles represent real workloads
-- Check that the profile has sufficient samples
-- Verify the correct profile is being used during build
-
-## Future Enhancements
-
-1. **Automated Profile Collection**: Collect profiles from production deployments
-2. **Profile Versioning**: Track profile versions with code changes
-3. **Multi-Architecture Support**: Generate architecture-specific profiles
-4. **Continuous Profiling**: Regular profile updates based on usage patterns
+If a profile has zero samples, the workload did not exercise the binary: for example the server got no client traffic or the `dtail` session did not authenticate. Run with `-v` to see the client output, fix the cause and regenerate.
